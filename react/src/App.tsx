@@ -2,7 +2,7 @@ import { useEffect, useReducer, useRef } from 'react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup,
-  signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, User,
+  signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, signOut, User,
 } from 'firebase/auth';
 import {
   getFirestore, doc, collection, query, where, getDoc, getDocs, setDoc, updateDoc,
@@ -44,7 +44,7 @@ interface Ui {
   modal: any; onboardingStep: number; currencySearch: string;
   authEmail: string; authPassword: string; configText: string;
   importPreview: ImportPreview | null; importSettingsToo: boolean;
-  syncStatus: string; cloudUser: { uid: string; email: string | null; displayName: string | null } | null;
+  syncStatus: string; cloudUser: { uid: string; email: string | null; displayName: string | null; emailVerified: boolean } | null;
   conflict: any; loginIntent: boolean; suppressClickUntil: number;
   joinCode: string; invites: any[]; latestInvite: any;
   createSharedChecked: boolean; pendingInvite: string | null;
@@ -105,6 +105,7 @@ export default function App() {
   const findLedger = (id: string | null) => ledgersRef.current.find(l => l.id === id) || null;
   const myDisplayName = () => ui.cloudUser
     ? (ui.cloudUser.displayName || ui.cloudUser.email || t('you')) : t('you');
+  const needsVerification = () => !!ui.cloudUser && !ui.cloudUser.emailVerified;
   const allAccounts = (): AccountView[] => [
     ...state.accounts.map(a => ({ id: a.id, name: a.name, shared: false })),
     ...ledgers.map(l => ({
@@ -324,14 +325,14 @@ export default function App() {
     doc(fbRef.current.db!, 'users', uidValue, 'state', 'app');
   const scheduleCloudSave = () => {
     const fb = fbRef.current;
-    if (!fb.ready || !ui.cloudUser || ui.conflict) return;
+    if (!fb.ready || !ui.cloudUser || ui.conflict || needsVerification()) return;
     if (stateRef.current.settings.cloudProvider !== 'firebase') return;
     clearTimeout(fb.saveTimer);
     fb.saveTimer = setTimeout(() => pushToCloud(false), 800);
   };
   const pushToCloud = async (explicit: boolean) => {
     const fb = fbRef.current;
-    if (!fb.ready || !ui.cloudUser) return;
+    if (!fb.ready || !ui.cloudUser || needsVerification()) return;
     ui.syncStatus = navigator.onLine ? 'syncing' : 'offline'; bump();
     try {
       await setDoc(cloudDocRef(ui.cloudUser.uid), {
@@ -495,8 +496,13 @@ export default function App() {
       fbRef.current.ready = true;
       onAuthStateChanged(auth, (user: User | null) => {
         ui.cloudUser = user
-          ? { uid: user.uid, email: user.email, displayName: user.displayName } : null;
-        if (user) {
+          ? { uid: user.uid, email: user.email, displayName: user.displayName, emailVerified: user.emailVerified } : null;
+        if (user && !user.emailVerified) {
+          // Email/password account not verified yet: local use only,
+          // no cloud sync or shared ledgers until verified.
+          ui.syncStatus = 'local';
+          bump();
+        } else if (user) {
           stateRef.current.settings.cloudProvider = 'firebase';
           persistLocal();
           subscribeLedgers(user.uid);
@@ -530,7 +536,13 @@ export default function App() {
     const email = ui.authEmail.trim(), password = ui.authPassword;
     if (!email || !password) { authError({ message: 'email/password' }); return; }
     try {
-      if (register) await createUserWithEmailAndPassword(getAuth(), email, password);
+      if (register) {
+        const cred = await createUserWithEmailAndPassword(getAuth(), email, password);
+        await sendEmailVerification(cred.user);
+        toast(state.settings.language === 'en' ? 'Verification email sent — please check your inbox'
+          : state.settings.language === 'ja' ? '確認メールを送信しました'
+          : '驗證電郵已寄出，請去信箱撳連結確認');
+      }
       else await signInWithEmailAndPassword(getAuth(), email, password);
     } catch (err) { authError(err); }
   };
@@ -1542,6 +1554,36 @@ export default function App() {
               {t('loggedInAs', { email: ui.cloudUser.email || ui.cloudUser.uid })}
             </p>
             <p className="text-[var(--dim)] text-sm">{syncLabel()}</p>
+            {needsVerification() && (<>
+              <p className="text-sm leading-relaxed">{state.settings.language === 'en'
+                ? 'Your email is not verified yet. Cloud sync and shared accounts stay off until you click the verification link in your inbox.'
+                : state.settings.language === 'ja'
+                ? 'メール未確認のため、確認リンクをクリックするまでクラウド同期は無効です。'
+                : '你嘅電郵未驗證，撳咗信箱入面嘅驗證連結之前，雲端同步同共享帳戶會暫停（本機記帳照常）。'}</p>
+              <button type="button" className={`${C.btn} ${C.btnBlock}`} onClick={async () => {
+                const u = getAuth().currentUser;
+                if (!u) return;
+                try { await sendEmailVerification(u); toast(state.settings.language === 'en' ? 'Verification email resent' : '驗證電郵已重寄'); }
+                catch (err) { authError(err); }
+              }}>{state.settings.language === 'en' ? 'Resend verification email' : state.settings.language === 'ja' ? '確認メールを再送' : '重寄驗證電郵'}</button>
+              <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`} onClick={async () => {
+                const u = getAuth().currentUser;
+                if (!u) return;
+                await u.reload();
+                await u.getIdToken(true);
+                if (u.emailVerified && ui.cloudUser) {
+                  ui.cloudUser = { ...ui.cloudUser, emailVerified: true };
+                  stateRef.current.settings.cloudProvider = 'firebase';
+                  persistLocal();
+                  subscribeLedgers(u.uid);
+                  handleCloudLogin(u.uid);
+                  toast(state.settings.language === 'en' ? 'Email verified — cloud sync on' : '電郵已驗證，雲端同步已開啟');
+                } else {
+                  toast(state.settings.language === 'en' ? 'Not verified yet' : '仲未驗證到，請先撳信箱連結');
+                }
+                bump();
+              }}>{state.settings.language === 'en' ? 'I have verified' : state.settings.language === 'ja' ? '確認しました' : '我已驗證'}</button>
+            </>)}
             <button type="button" className={`${C.btn} ${C.btnBlock}`} onClick={async () => {
               try {
                 const snap = await getDoc(cloudDocRef(ui.cloudUser!.uid));
