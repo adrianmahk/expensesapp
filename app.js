@@ -47,7 +47,7 @@ const I18N = {
     accounts: '帳戶', addAccount: '＋ 新增帳戶', accountName: '帳戶名',
     add: '加', cancel: '取消', uncategorized: '未分類',
     sliderHint: '長按上下滑', clearAmount: '清除金額',
-    rateUpdated: '匯率更新：{date}', enterAmount: '入咗金額先',
+    rateUpdated: '匯率更新：{date}', enterAmount: '入咗金額先', amount: '金額', editAmount: '改銀碼',
     saved: '記低咗', accountExists: '已經有呢個帳戶',
     prevDay: '‹ 前一日', nextDay: '後一日 ›', backToday: '返今日',
     dayTotal: '全日總數', byAccount: '每個帳戶', noRecords: '冇紀錄',
@@ -119,7 +119,7 @@ const I18N = {
     accounts: '帳戶', addAccount: '＋ 新增帳戶', accountName: '帳戶名稱',
     add: '新增', cancel: '取消', uncategorized: '未分類',
     sliderHint: '長按上下滑動', clearAmount: '清除金額',
-    rateUpdated: '匯率更新：{date}', enterAmount: '請先輸入金額',
+    rateUpdated: '匯率更新：{date}', enterAmount: '請先輸入金額', amount: '金額', editAmount: '修改金額',
     saved: '已記錄', accountExists: '此帳戶已存在',
     prevDay: '‹ 前一天', nextDay: '後一天 ›', backToday: '回到今天',
     dayTotal: '全日總額', byAccount: '各帳戶', noRecords: '沒有紀錄',
@@ -191,7 +191,7 @@ const I18N = {
     accounts: 'Accounts', addAccount: '＋ New account', accountName: 'Account name',
     add: 'Add', cancel: 'Cancel', uncategorized: 'Uncategorized',
     sliderHint: 'Press and slide', clearAmount: 'Clear amount',
-    rateUpdated: 'Rates updated: {date}', enterAmount: 'Enter an amount first',
+    rateUpdated: 'Rates updated: {date}', enterAmount: 'Enter an amount first', amount: 'Amount', editAmount: 'Edit amount',
     saved: 'Saved', accountExists: 'That account already exists',
     prevDay: '‹ Prev day', nextDay: 'Next day ›', backToday: 'Back to today',
     dayTotal: 'Day total', byAccount: 'By account', noRecords: 'No records',
@@ -263,7 +263,7 @@ const I18N = {
     accounts: '口座', addAccount: '＋ 口座を追加', accountName: '口座名',
     add: '追加', cancel: 'キャンセル', uncategorized: '未分類',
     sliderHint: '長押ししてスライド', clearAmount: '金額をクリア',
-    rateUpdated: 'レート更新：{date}', enterAmount: '金額を入力してください',
+    rateUpdated: 'レート更新：{date}', enterAmount: '金額を入力してください', amount: '金額', editAmount: '金額を編集',
     saved: '記録しました', accountExists: 'その口座は既にあります',
     prevDay: '‹ 前日', nextDay: '翌日 ›', backToday: '今日に戻る',
     dayTotal: '1日の合計', byAccount: '口座別', noRecords: '記録がありません',
@@ -440,6 +440,7 @@ const ui = {
   selectedDate: todayHK(),
   filters: { accounts: new Set(), currencies: new Set(), query: '' },
   editingEntryId: null,
+  editingAmountId: null,
   modal: null,
   onboardingStep: 0,
   currencySearch: '',
@@ -833,7 +834,16 @@ function entryRowHTML(e) {
           ? ' · 👥 ' + esc(t('recordedBy', { name: e.createdByName })) : ''}</span>
       </div>
     </div>
-    <div class="entry-amount">${esc(formatMoney(e.amount, e.currency))}</div>
+    ${ui.editingAmountId === e.id
+      ? `<form class="amount-edit" data-amount-form="${e.id}">
+          <span class="muted small">${esc(CURRENCIES[e.currency].label)}</span>
+          <input type="text" inputmode="${CURRENCIES[e.currency].decimals ? 'decimal' : 'numeric'}"
+            value="${e.amount}" autocomplete="off" aria-label="${esc(t('amount'))}">
+          <button type="submit" class="btn primary">${esc(t('save'))}</button>
+          <button type="button" class="btn" data-action="cancel-amount">${esc(t('cancel'))}</button>
+        </form>`
+      : `<button type="button" class="entry-amount" data-action="edit-amount" data-id="${e.id}"
+          title="${esc(t('editAmount'))}">${esc(formatMoney(e.amount, e.currency))}</button>`}
     <button type="button" class="entry-delete" data-action="delete-entry" data-id="${e.id}" aria-label="${esc(t('delete'))}">🗑</button>
   </div>`;
 }
@@ -1427,9 +1437,34 @@ function parseImportFile(text, filename) {
   }
   const raw = JSON.parse(text);
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.entries)) throw new Error('json');
-  const data = sanitizeState(raw);
+  // Accept the Muse Space export format too: entries carry amountCents and
+  // createdAt (no amount/date), and language/mainCurrency/enabledCurrencies
+  // sit at the top level instead of under settings.
+  const langMap = { 'zh-hant': 'zh', 'zh-tw': 'zh', 'zh-hk': 'yue', yue: 'yue', zh: 'zh', en: 'en', ja: 'ja' };
+  const hkDate = (iso) => {
+    const d = new Date(iso);
+    if (isNaN(d)) return null;
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Hong_Kong' }).format(d);
+  };
+  const normalized = {
+    accounts: Array.isArray(raw.accounts) ? raw.accounts : [],
+    entries: raw.entries.map(e => (e && typeof e === 'object') ? {
+      ...e,
+      amount: typeof e.amount === 'number' ? e.amount
+        : (typeof e.amountCents === 'number' ? e.amountCents / 100 : e.amount),
+      date: e.date || (e.createdAt ? hkDate(e.createdAt) : null)
+    } : e),
+    settings: (raw.settings && typeof raw.settings === 'object') ? raw.settings : {
+      language: langMap[String(raw.language || '').toLowerCase()] || undefined,
+      mainCurrency: raw.mainCurrency,
+      enabledCurrencies: raw.enabledCurrencies
+    }
+  };
+  const data = sanitizeState(normalized);
   if (raw.entries.length && data.entries.length === 0) throw new Error('entries');
-  return { data, hasSettings: !!(raw.settings && typeof raw.settings === 'object') };
+  return { data, hasSettings: !!(normalized.settings &&
+    (normalized.settings.language || normalized.settings.mainCurrency ||
+     Array.isArray(normalized.settings.enabledCurrencies))) };
 }
 function mergeData(incoming, includeSettings) {
   let addedAccounts = 0, addedEntries = 0;
@@ -2085,8 +2120,10 @@ document.addEventListener('click', async (event) => {
     }
     case 'clear-filters':
       ui.filters = { accounts: new Set(), currencies: new Set(), query: '' }; render(); break;
-    case 'edit-desc': ui.editingEntryId = el.dataset.id; render(); break;
+    case 'edit-desc': ui.editingEntryId = el.dataset.id; ui.editingAmountId = null; render(); break;
     case 'cancel-desc': ui.editingEntryId = null; render(); break;
+    case 'edit-amount': ui.editingAmountId = el.dataset.id; ui.editingEntryId = null; render(); break;
+    case 'cancel-amount': ui.editingAmountId = null; render(); break;
     case 'delete-entry':
       ui.modal = { type: 'confirm', title: t('confirmDeleteEntry'), confirmLabel: t('delete'),
         onConfirm: () => {
@@ -2355,10 +2392,21 @@ document.addEventListener('submit', (event) => {
     }
     ui.editingEntryId = null; render();
   }
+  const amountForm = event.target.closest('[data-amount-form]');
+  if (amountForm) {
+    const located = locateEntry(amountForm.dataset.amountForm);
+    const value = Number(amountForm.querySelector('input').value.replace(/,/g, ''));
+    if (!located || !isFinite(value) || value <= 0) { toast(t('enterAmount')); return; }
+    const factor = Math.pow(10, CURRENCIES[located.entry.currency].decimals);
+    located.entry.amount = Math.round(value * factor) / factor;
+    located.entry.updatedAt = new Date().toISOString();
+    if (located.ledger) saveLedger(located.ledger); else saveState();
+    ui.editingAmountId = null; render();
+  }
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && ui.editingEntryId) {
-    ui.editingEntryId = null; render();
+  if (event.key === 'Escape' && (ui.editingEntryId || ui.editingAmountId)) {
+    ui.editingEntryId = null; ui.editingAmountId = null; render();
   }
 });
 window.addEventListener('online', () => {
