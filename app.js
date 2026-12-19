@@ -761,6 +761,10 @@ function entryHTML() {
     <div class="amount-display" id="amountDisplay" data-drag-source="amount">
       <div class="amount-currency"${CURRENCIES[ui.selectedCurrency].label.length > 3 ? ' style="font-size:22px"' : ''}>${esc(CURRENCIES[ui.selectedCurrency].label)}</div>
       <div class="row" id="amountDigits" style="align-items:flex-start">${renderDigits()}</div>
+      <input id="amountInput" class="hidden-amount-input" type="text"
+        inputmode="${CURRENCIES[ui.selectedCurrency].decimals === 0 ? 'numeric' : 'decimal'}"
+        autocomplete="off" aria-label="${esc(t('amount'))}"
+        value="${ui.amountMinor === 0 ? '' : amountMajor()}">
     </div>
     <div class="clear-slot">
       <button type="button" id="clearAmountBtn" class="clear-btn${ui.amountMinor > 0 ? ' show' : ''}"
@@ -769,9 +773,6 @@ function entryHTML() {
     <div class="slider-pill" id="sliderPill" role="slider" aria-label="${esc(t('sliderHint'))}">
       <span>⌃</span><span>⌄</span>
     </div>
-    <input id="amountInput" class="hidden-amount-input" type="text"
-      inputmode="${CURRENCIES[ui.selectedCurrency].decimals === 0 ? 'numeric' : 'decimal'}"
-      autocomplete="off" value="${ui.amountMinor === 0 ? '' : amountMajor()}">
   </div>
   <div class="delta-line" id="deltaLine"></div>
   <div class="slider-hint">${esc(t('sliderHint'))}</div>
@@ -2313,6 +2314,9 @@ document.addEventListener('click', async (event) => {
   }
 });
 
+document.addEventListener('focusin', (event) => {
+  if (event.target.id === 'amountInput') event.target.select();
+});
 document.addEventListener('input', (event) => {
   const id = event.target.id;
   if (id === 'descInput') ui.description = event.target.value;
