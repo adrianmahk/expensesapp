@@ -14,4 +14,11 @@
 // 注意：apiKey 唔係密碼，可以公開放喺 GitHub；真正嘅保安係靠
 // Firestore Security Rules（見 firestore.rules）同 Authentication。
 // 千祈唔好將 service account 私鑰（private key JSON）放上 GitHub。
-window.FIREBASE_CONFIG = null;
+window.FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBYXe07K7XcmoFNxL5p5xMP4EC7Oh_rMLg",
+  authDomain: "expensesapp-c7848.firebaseapp.com",
+  projectId: "expensesapp-c7848",
+  storageBucket: "expensesapp-c7848.firebasestorage.app",
+  messagingSenderId: "587870730177",
+  appId: "1:587870730177:web:ad86b14e2597bdbfebe140"
+};
