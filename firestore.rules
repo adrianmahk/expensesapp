@@ -1,0 +1,130 @@
+rules_version = '2';
+
+// 記帳 PWA Firestore Security Rules（含共享帳戶）
+// 將呢段貼去 Firebase Console → Firestore Database → Rules → 發布。
+//
+// 數據模型：
+//   users/{uid}/state/app   個人數據，只准本人讀寫
+//   ledgers/{ledgerId}      共享帳戶，只准成員讀寫；加入要憑有效邀請碼
+//   invites/{code}          邀請碼，知個碼先讀到（唔可以 list 人哋嘅）
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMember(data) {
+      return signedIn() && request.auth.uid in data.memberUids;
+    }
+    // 加入共享帳戶時，ledger 寫入要帶 lastInviteCode，指向一個有效邀請碼，
+    // 而且同一個 transaction 入面要將邀請碼標記為自己用咗（getAfter 檢查）。
+    // 咁就唔可以淨係改 ledger 加入而唔消耗邀請碼。
+    function validJoinInvite(ledgerId) {
+      let code = request.resource.data.lastInviteCode;
+      let invitePath = /databases/$(database)/documents/invites/$(code);
+      return code is string
+        && exists(invitePath)
+        && get(invitePath).data.ledgerId == ledgerId
+        && get(invitePath).data.revoked == false
+        && get(invitePath).data.usedBy == null
+        && get(invitePath).data.expiresAt > request.time
+        && getAfter(invitePath).data.usedBy == request.auth.uid;
+    }
+
+    // ---- 個人數據：只准本人 ----
+    match /users/{uid}/{document=**} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // ---- 共享帳戶 ----
+    match /ledgers/{ledgerId} {
+      allow read: if isMember(resource.data);
+
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberUids.size() == 1
+        && request.auth.uid in request.resource.data.memberUids
+        && request.resource.data.members.keys().hasOnly([request.auth.uid]);
+
+      allow update: if signedIn() && (
+        // 成員入帳／改描述／刪紀錄（改名只准擁有者）
+        (isMember(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['name', 'entries', 'updatedAtMs', 'updatedAt', 'lastModifiedBy'])
+          && (request.resource.data.name == resource.data.name
+              || resource.data.ownerUid == request.auth.uid))
+        // 擁有者管理成員（移除成員）；擁有者本人要留喺名單
+        || (resource.data.ownerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['memberUids', 'members', 'updatedAtMs', 'updatedAt'])
+          && request.auth.uid in request.resource.data.memberUids)
+        // 成員離開：只可以移除自己
+        || (isMember(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['memberUids', 'members', 'updatedAtMs', 'updatedAt'])
+          && request.resource.data.memberUids.size() == resource.data.memberUids.size() - 1
+          && resource.data.memberUids.hasAll(request.resource.data.memberUids)
+          && !(request.auth.uid in request.resource.data.memberUids)
+          && request.resource.data.members.diff(resource.data.members)
+               .affectedKeys().hasOnly([request.auth.uid]))
+        // 憑邀請碼加入：只可以加自己做成員，其餘欄位唔准改
+        || (!(request.auth.uid in resource.data.memberUids)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['memberUids', 'members', 'lastInviteCode', 'updatedAtMs', 'updatedAt'])
+          && request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1
+          && request.resource.data.memberUids.hasAll(resource.data.memberUids)
+          && request.auth.uid in request.resource.data.memberUids
+          && request.resource.data.members.diff(resource.data.members)
+               .affectedKeys().hasOnly([request.auth.uid])
+          && validJoinInvite(ledgerId))
+      );
+
+      // 刪除成個共享帳戶：只准擁有者
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // ---- 邀請碼 ----
+    match /invites/{code} {
+      // 知個碼嘅登入用戶可以讀嗰一張（用嚟驗證加入）；唔可以 list 人哋嘅
+      allow get: if signedIn();
+      allow list: if signedIn() && resource.data.createdBy == request.auth.uid;
+
+      // 只准共享帳戶擁有者為自己嘅帳戶產生邀請碼，最長 8 日有效
+      allow create: if signedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.usedBy == null
+        && request.resource.data.revoked == false
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt < request.time + duration.value(8, 'd')
+        && exists(/databases/$(database)/documents/ledgers/$(request.resource.data.ledgerId))
+        && get(/databases/$(database)/documents/ledgers/$(request.resource.data.ledgerId))
+             .data.ownerUid == request.auth.uid;
+
+      allow update: if signedIn() && (
+        // 產生者撤銷
+        (resource.data.createdBy == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked'])
+          && request.resource.data.revoked == true)
+        // 加入者標記已用：要同一個 transaction 真係加入咗個 ledger
+        || (resource.data.usedBy == null
+          && resource.data.revoked == false
+          && resource.data.expiresAt > request.time
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['usedBy', 'usedAt'])
+          && request.resource.data.usedBy == request.auth.uid
+          && getAfter(/databases/$(database)/documents/ledgers/$(resource.data.ledgerId))
+               .data.lastInviteCode == code
+          && request.auth.uid in
+               getAfter(/databases/$(database)/documents/ledgers/$(resource.data.ledgerId))
+                 .data.memberUids)
+      );
+
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+    }
+
+    // 其餘所有路徑一律拒絕。
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
