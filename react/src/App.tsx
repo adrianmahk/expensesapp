@@ -1,0 +1,2095 @@
+import { useEffect, useReducer, useRef } from 'react';
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup,
+  signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, User,
+} from 'firebase/auth';
+import {
+  getFirestore, doc, collection, query, where, getDoc, getDocs, setDoc, updateDoc,
+  deleteDoc, onSnapshot, runTransaction, writeBatch, serverTimestamp, Timestamp,
+  arrayUnion, arrayRemove, deleteField, enableIndexedDbPersistence, Firestore,
+} from 'firebase/firestore';
+import { FIREBASE_CONFIG } from './firebaseConfig';
+import {
+  CURRENCIES, CURRENCY_CODES, I18N, LANGUAGES, AccountView, AppState, Entry,
+  ImportPreview, Ledger, LS_CONFIG, LS_META, LS_PENDING_INVITE, LS_STATE,
+  addDays, buildExportCSV, buildExportJSON, currencyName, deviceId, download,
+  entryTimeText, formatMoney, generateInviteCode, localeOf, minorFactor,
+  normalizeInviteCode, parseConfigText, parseImportFile, sanitizeLedger,
+  sanitizeState, stateHash, todayHK, totalsByCurrency, uid,
+} from './lib';
+
+/* Muse-version design tokens as Tailwind classes (CSS vars in index.css). */
+const C = {
+  card: 'bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-4 my-3',
+  btn: 'border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3.5 font-semibold text-base',
+  btnPrimary: 'border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-2xl px-4 py-3.5 font-semibold text-base',
+  btnDanger: 'border border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)] rounded-2xl px-4 py-3.5 font-semibold text-base',
+  btnBlock: 'w-full my-1.5',
+  input: 'w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base my-1.5 outline-none focus:border-[var(--accent)]',
+  muted: 'text-[var(--dim)]',
+  small: 'text-sm',
+  iconBtn: 'w-11 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] text-xl leading-none grid place-items-center shrink-0',
+  optionRow: 'flex items-center justify-between gap-2.5 py-3 px-0.5 border-b border-[var(--border)] w-full bg-transparent text-left last:border-b-0',
+  linkBtn: 'border-0 bg-transparent text-[var(--accent)] font-bold py-1.5 px-0.5',
+  chip: 'border border-[var(--border)] bg-[var(--surface)] rounded-full px-3.5 py-1.5 text-sm font-medium text-[var(--dim)]',
+  chipSel: 'border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-3.5 py-1.5 text-sm font-medium',
+};
+
+interface Ui {
+  tab: string; page: string; selectedCurrency: string; selectedAccountId: string | null;
+  amountMinor: number; description: string; addAccountOpen: boolean; selectedDate: string;
+  filters: { accounts: Set<string>; currencies: Set<string>; query: string };
+  editingEntryId: string | null; editingAmountId: string | null;
+  modal: any; onboardingStep: number; currencySearch: string;
+  authEmail: string; authPassword: string; configText: string;
+  importPreview: ImportPreview | null; importSettingsToo: boolean;
+  syncStatus: string; cloudUser: { uid: string; email: string | null; displayName: string | null } | null;
+  conflict: any; loginIntent: boolean; suppressClickUntil: number;
+  joinCode: string; invites: any[]; latestInvite: any;
+  createSharedChecked: boolean; pendingInvite: string | null;
+  deltaText: string; toast: string;
+}
+
+export default function App() {
+  const [, bump] = useReducer(x => x + 1, 0);
+  const stateRef = useRef<AppState>((() => {
+    try { return sanitizeState(JSON.parse(localStorage.getItem(LS_STATE) || 'null')); }
+    catch { return sanitizeState(null); }
+  })());
+  const metaRef = useRef<any>((() => {
+    try { return JSON.parse(localStorage.getItem(LS_META) || '{}') || {}; } catch { return {}; }
+  })());
+  const ledgersRef = useRef<Ledger[]>([]);
+  const uiRef = useRef<Ui>({
+    tab: 'entry', page: 'main',
+    selectedCurrency: stateRef.current.settings.mainCurrency,
+    selectedAccountId: null, amountMinor: 0, description: '',
+    addAccountOpen: false, selectedDate: todayHK(),
+    filters: { accounts: new Set(), currencies: new Set(), query: '' },
+    editingEntryId: null, editingAmountId: null, modal: null, onboardingStep: 0,
+    currencySearch: '', authEmail: '', authPassword: '', configText: '',
+    importPreview: null, importSettingsToo: false, syncStatus: 'local',
+    cloudUser: null, conflict: null, loginIntent: false, suppressClickUntil: 0,
+    joinCode: '', invites: [], latestInvite: null, createSharedChecked: false,
+    pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null,
+    deltaText: '', toast: '',
+  });
+  const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any }>(
+    { db: null, ready: false, saveTimer: null, unsub: null, ledgerUnsub: null });
+  const toastTimer = useRef<any>(null);
+
+  const state = stateRef.current;
+  const ui = uiRef.current;
+  const ledgers = ledgersRef.current;
+
+  const t = (key: string, vars?: Record<string, any>): string => {
+    const lang = I18N[state.settings.language] || I18N.yue;
+    let str = lang[key] || I18N.yue[key] || key;
+    if (vars) for (const k in vars) str = str.replace('{' + k + '}', String(vars[k]));
+    return str;
+  };
+  const toast = (msg: string) => {
+    ui.toast = msg; bump();
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => { ui.toast = ''; bump(); }, 2400);
+  };
+  const saveMeta = () => localStorage.setItem(LS_META, JSON.stringify(metaRef.current));
+  const persistLocal = () => localStorage.setItem(LS_STATE, JSON.stringify(stateRef.current));
+  const saveState = () => { persistLocal(); scheduleCloudSave(); bump(); };
+
+  /* ---------- shared accounts helpers ---------- */
+  const sharedKey = (id: string) => 'shared:' + id;
+  const isSharedKey = (k: any) => typeof k === 'string' && k.startsWith('shared:');
+  const ledgerIdFromKey = (k: string) => isSharedKey(k) ? k.slice(7) : null;
+  const findLedger = (id: string | null) => ledgersRef.current.find(l => l.id === id) || null;
+  const myDisplayName = () => ui.cloudUser
+    ? (ui.cloudUser.displayName || ui.cloudUser.email || t('you')) : t('you');
+  const allAccounts = (): AccountView[] => [
+    ...state.accounts.map(a => ({ id: a.id, name: a.name, shared: false })),
+    ...ledgers.map(l => ({
+      id: sharedKey(l.id), name: l.name, shared: true, ledgerId: l.id,
+      ownerUid: l.ownerUid, memberCount: (l.memberUids || []).length,
+    })),
+  ];
+  const findAccount = (key: string | null) => allAccounts().find(a => a.id === key) || null;
+  const allEntries = (): Entry[] => {
+    const shared: Entry[] = [];
+    for (const ledger of ledgers) {
+      for (const e of ledger.entries) {
+        shared.push({ ...e, accountId: sharedKey(ledger.id), accountName: ledger.name, sharedLedgerId: ledger.id });
+      }
+    }
+    return [...state.entries, ...shared];
+  };
+  const locateEntry = (entryId: string) => {
+    const personal = state.entries.find(e => e.id === entryId);
+    if (personal) return { entry: personal, ledger: null as Ledger | null };
+    for (const ledger of ledgers) {
+      const entry = ledger.entries.find(e => e.id === entryId);
+      if (entry) return { entry, ledger };
+    }
+    return null;
+  };
+  const accountDisplayName = (entry: Entry): string => {
+    if (entry.sharedLedgerId) {
+      const ledger = findLedger(entry.sharedLedgerId);
+      return ledger ? ledger.name : (entry.accountName || t('sharedAccount'));
+    }
+    if (!entry.accountId) return t('uncategorized');
+    if (isSharedKey(entry.accountId)) {
+      const ledger = findLedger(ledgerIdFromKey(entry.accountId));
+      return ledger ? ledger.name : (entry.accountName || t('sharedAccount'));
+    }
+    const acc = state.accounts.find(a => a.id === entry.accountId);
+    return acc ? acc.name : (entry.accountName || t('uncategorized'));
+  };
+
+  /* ---------- FX ---------- */
+  const ratePerUSD = (code: string) => {
+    const saved = state.fx && state.fx.rates && state.fx.rates[code];
+    return (typeof saved === 'number' && saved > 0) ? saved : CURRENCIES[code].rate;
+  };
+  const convertAmount = (amount: number, from: string, to: string) =>
+    from === to ? amount : amount / ratePerUSD(from) * ratePerUSD(to);
+  const rateLineText = () => {
+    const sel = ui.selectedCurrency, main = state.settings.mainCurrency;
+    const datePart = state.fx && state.fx.date
+      ? t('rateUpdated', { date: state.fx.date.slice(5).replace('-', '/').replace(/^0/, '').replace('/0', '/') }) : '';
+    if (sel === main) return datePart;
+    const perMain = convertAmount(1, main, sel);
+    const ratePart = perMain >= 1
+      ? `1 ${CURRENCIES[main].label} ≈ ${formatMoney(perMain, sel)}`
+      : `1 ${CURRENCIES[sel].label} ≈ ${formatMoney(convertAmount(1, sel, main), main)}`;
+    return datePart ? `${ratePart} · ${datePart}` : ratePart;
+  };
+
+  /* ---------- amount ---------- */
+  const amountMajor = () => ui.amountMinor / minorFactor(ui.selectedCurrency);
+  const setAmountMajor = (major: number, code?: string) => {
+    const c = code || ui.selectedCurrency;
+    const rounded = CURRENCIES[c].decimals === 0 ? Math.round(major) : Math.round(major * 100) / 100;
+    ui.amountMinor = Math.max(0, Math.round(rounded * minorFactor(c)));
+  };
+  const digitModel = () => {
+    const decimals = CURRENCIES[ui.selectedCurrency].decimals;
+    const minInt = decimals === 0 ? 4 : 3;
+    const minorStr = String(ui.amountMinor);
+    const intPartRaw = decimals === 0 ? minorStr : minorStr.slice(0, -2) || '0';
+    const decPart = decimals === 0 ? '' : minorStr.padStart(3, '0').slice(-2);
+    const intPart = intPartRaw.padStart(minInt, '0');
+    const totalDigits = intPart.length + decPart.length;
+    const all = intPart + decPart;
+    let seenNonZero = false;
+    const digits = [...all].map((ch, i) => {
+      const d = Number(ch);
+      if (d !== 0) seenNonZero = true;
+      return {
+        digit: d, place: Math.pow(10, totalDigits - 1 - i),
+        leading: !seenNonZero, isDecimalStart: i === intPart.length,
+      };
+    });
+    return { digits, decimals };
+  };
+  const digitStep = (place: number, dir: number) => {
+    const digit = Math.floor(ui.amountMinor / place) % 10;
+    const next = (digit + dir + 10) % 10; // wrap 9↔0, no carry
+    ui.amountMinor = Math.max(0, ui.amountMinor + (next - digit) * place);
+    bump();
+  };
+  const selectCurrency = (code: string) => {
+    if (code === ui.selectedCurrency) return;
+    const major = amountMajor();
+    const converted = major > 0 ? convertAmount(major, ui.selectedCurrency, code) : 0;
+    ui.selectedCurrency = code;
+    setAmountMajor(converted, code);
+    bump();
+  };
+
+  /* ---------- business logic ---------- */
+  const saveEntry = (accountId: string | null): boolean => {
+    if (ui.amountMinor <= 0) { toast(t('enterAmount')); return false; }
+    const acc = accountId ? findAccount(accountId) : null;
+    const now = new Date().toISOString();
+    const entry: Entry = {
+      id: uid(), amount: amountMajor(), currency: ui.selectedCurrency,
+      accountId: acc ? acc.id : null, accountName: acc ? acc.name : null,
+      description: ui.description.trim(), date: todayHK(),
+      createdAt: now, updatedAt: now,
+      createdByUid: ui.cloudUser ? ui.cloudUser.uid : null,
+      createdByName: ui.cloudUser ? myDisplayName() : null,
+    };
+    if (acc && acc.shared) {
+      const ledger = findLedger(acc.ledgerId!);
+      if (!ledger) return false;
+      ledger.entries.push({ ...entry, accountId: ledger.id });
+      saveLedger(ledger);
+    } else {
+      state.entries.push(entry);
+      persistLocal(); scheduleCloudSave();
+    }
+    ui.amountMinor = 0; ui.description = '';
+    if (acc) ui.selectedAccountId = acc.id;
+    toast(t('saved'));
+    bump();
+    return true;
+  };
+  const addAccount = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const existing = allAccounts().find(a => a.name.toLowerCase() === trimmed.toLowerCase());
+    if (existing) { toast(t('accountExists')); return existing; }
+    const acc = { id: uid(), name: trimmed, createdAt: new Date().toISOString() };
+    state.accounts.push(acc);
+    persistLocal(); scheduleCloudSave();
+    return { id: acc.id, name: acc.name, shared: false } as AccountView;
+  };
+  const toggleCurrency = (code: string) => {
+    const enabled = state.settings.enabledCurrencies;
+    if (enabled.includes(code)) {
+      if (code === state.settings.mainCurrency) { toast(t('cannotRemoveMain')); return; }
+      state.settings.enabledCurrencies = enabled.filter(c => c !== code);
+      if (ui.selectedCurrency === code) ui.selectedCurrency = state.settings.mainCurrency;
+    } else enabled.push(code);
+    saveState();
+  };
+  const setMainCurrency = (code: string) => {
+    state.settings.mainCurrency = code;
+    if (!state.settings.enabledCurrencies.includes(code)) state.settings.enabledCurrencies.push(code);
+    saveState();
+  };
+
+  /* ---------- import merge ---------- */
+  const mergeData = (incoming: AppState, includeSettings: boolean) => {
+    let addedAccounts = 0, addedEntries = 0;
+    const idMap = new Map<string, string>();
+    for (const acc of incoming.accounts) {
+      const byId = state.accounts.find(a => a.id === acc.id);
+      const byName = state.accounts.find(a => a.name.toLowerCase() === acc.name.toLowerCase());
+      if (byId) idMap.set(acc.id, byId.id);
+      else if (byName) idMap.set(acc.id, byName.id);
+      else { state.accounts.push(acc); idMap.set(acc.id, acc.id); addedAccounts++; }
+    }
+    const existingIds = new Set(allEntries().map(e => e.id));
+    for (const e of incoming.entries) {
+      if (existingIds.has(e.id)) continue;
+      const copy = { ...e };
+      if (copy.accountId && idMap.has(copy.accountId)) copy.accountId = idMap.get(copy.accountId)!;
+      state.entries.push(copy);
+      addedEntries++;
+    }
+    if (includeSettings) {
+      state.settings.language = incoming.settings.language;
+      state.settings.mainCurrency = incoming.settings.mainCurrency;
+      state.settings.enabledCurrencies = incoming.settings.enabledCurrencies;
+      ui.selectedCurrency = state.settings.mainCurrency;
+    }
+    return { addedAccounts, addedEntries };
+  };
+  const doImport = (mode: string) => {
+    const p = ui.importPreview;
+    if (!p) return;
+    let result;
+    if (mode === 'replace') {
+      const keepOnboarded = state.settings.onboarded;
+      const keepSettings = state.settings;
+      const fx = state.fx;
+      stateRef.current = sanitizeState(p.data);
+      if (!p.hasSettings) stateRef.current.settings = keepSettings;
+      stateRef.current.settings.onboarded = keepOnboarded || stateRef.current.settings.onboarded;
+      stateRef.current.fx = fx;
+      ui.selectedCurrency = stateRef.current.settings.mainCurrency;
+      ui.selectedAccountId = null;
+      result = { addedAccounts: stateRef.current.accounts.length, addedEntries: stateRef.current.entries.length };
+    } else {
+      result = mergeData(p.data, ui.importSettingsToo && p.hasSettings);
+    }
+    ui.importPreview = null; ui.modal = null;
+    persistLocal(); scheduleCloudSave();
+    toast(t('imported', { entries: result.addedEntries, accounts: result.addedAccounts }));
+    bump();
+  };
+
+  /* ---------- Firebase ---------- */
+  const getFirebaseConfig = (): any => {
+    if (FIREBASE_CONFIG && (FIREBASE_CONFIG as any).apiKey) return FIREBASE_CONFIG;
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_CONFIG) || 'null');
+      if (saved && saved.apiKey) return saved;
+    } catch { /* ignore */ }
+    return null;
+  };
+  const cloudDocRef = (uidValue: string) =>
+    doc(fbRef.current.db!, 'users', uidValue, 'state', 'app');
+  const scheduleCloudSave = () => {
+    const fb = fbRef.current;
+    if (!fb.ready || !ui.cloudUser || ui.conflict) return;
+    if (stateRef.current.settings.cloudProvider !== 'firebase') return;
+    clearTimeout(fb.saveTimer);
+    fb.saveTimer = setTimeout(() => pushToCloud(false), 800);
+  };
+  const pushToCloud = async (explicit: boolean) => {
+    const fb = fbRef.current;
+    if (!fb.ready || !ui.cloudUser) return;
+    ui.syncStatus = navigator.onLine ? 'syncing' : 'offline'; bump();
+    try {
+      await setDoc(cloudDocRef(ui.cloudUser.uid), {
+        accounts: stateRef.current.accounts, entries: stateRef.current.entries,
+        settings: stateRef.current.settings, deviceId,
+        updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
+      });
+      metaRef.current.uid = ui.cloudUser.uid;
+      metaRef.current.lastLocalHash = stateHash(stateRef.current);
+      metaRef.current.lastCloudUpdatedAtMs = Date.now();
+      saveMeta();
+      ui.syncStatus = 'synced';
+    } catch (err) {
+      console.warn('Cloud save failed', err);
+      ui.syncStatus = navigator.onLine ? 'error' : 'offline';
+      if (explicit) toast(t('syncError'));
+    }
+    bump();
+  };
+  const localHasData = () => state.accounts.length > 0 || state.entries.length > 0;
+  const importCloudState = (cloudState: AppState, updatedAtMs?: number) => {
+    const fx = stateRef.current.fx;
+    stateRef.current = sanitizeState(cloudState);
+    stateRef.current.settings.onboarded = true;
+    stateRef.current.settings.cloudProvider = 'firebase';
+    stateRef.current.fx = fx;
+    ui.selectedCurrency = stateRef.current.settings.mainCurrency;
+    ui.selectedAccountId = null; ui.amountMinor = 0; ui.description = '';
+    persistLocal();
+    metaRef.current.uid = ui.cloudUser ? ui.cloudUser.uid : metaRef.current.uid;
+    metaRef.current.lastLocalHash = stateHash(stateRef.current);
+    if (updatedAtMs) metaRef.current.lastCloudUpdatedAtMs = updatedAtMs;
+    saveMeta();
+    ui.syncStatus = 'synced';
+    bump();
+  };
+  const maybePromptPendingInvite = () => {
+    if (ui.pendingInvite && ui.cloudUser && stateRef.current.settings.onboarded && !ui.conflict && !ui.modal) {
+      beginJoin(ui.pendingInvite);
+    }
+  };
+  const subscribeCloud = (uidValue: string) => {
+    maybePromptPendingInvite();
+    if (fbRef.current.unsub) fbRef.current.unsub();
+    fbRef.current.unsub = onSnapshot(cloudDocRef(uidValue), snap => {
+      if (!snap.exists() || ui.conflict) return;
+      const data: any = snap.data();
+      if (data.deviceId === deviceId) {
+        metaRef.current.lastCloudUpdatedAtMs = data.updatedAtMs;
+        metaRef.current.lastLocalHash = stateHash(stateRef.current);
+        saveMeta();
+        if (ui.syncStatus !== 'synced') { ui.syncStatus = 'synced'; bump(); }
+        return;
+      }
+      if (data.updatedAtMs && data.updatedAtMs === metaRef.current.lastCloudUpdatedAtMs) return;
+      const localDiverged = metaRef.current.lastLocalHash &&
+        metaRef.current.lastLocalHash !== stateHash(stateRef.current);
+      if (localDiverged && localHasData()) {
+        ui.conflict = { cloudState: sanitizeState(data), updatedAtMs: data.updatedAtMs };
+        bump();
+      } else {
+        importCloudState(sanitizeState(data), data.updatedAtMs);
+      }
+    }, err => {
+      console.warn('Cloud listen failed', err);
+      ui.syncStatus = navigator.onLine ? 'error' : 'offline'; bump();
+    });
+  };
+  const handleCloudLogin = async (uidValue: string) => {
+    ui.syncStatus = 'syncing'; bump();
+    let snap;
+    try {
+      snap = await getDoc(cloudDocRef(uidValue));
+    } catch (err) {
+      console.warn('Cloud fetch failed', err);
+      ui.syncStatus = navigator.onLine ? 'error' : 'offline'; bump();
+      subscribeCloud(uidValue);
+      return;
+    }
+    if (!snap.exists()) {
+      if (!stateRef.current.settings.onboarded && !ui.loginIntent) {
+        ui.syncStatus = 'local'; bump();
+        subscribeCloud(uidValue);
+        return;
+      }
+      stateRef.current.settings.onboarded = true;
+      persistLocal();
+      await pushToCloud(false);
+      bump();
+      subscribeCloud(uidValue);
+      return;
+    }
+    const data: any = snap.data();
+    const cloudState = sanitizeState(data);
+    const sameDeviceKnown = metaRef.current.uid === uidValue &&
+      metaRef.current.lastCloudUpdatedAtMs === data.updatedAtMs;
+    const localDiverged = metaRef.current.lastLocalHash &&
+      metaRef.current.lastLocalHash !== stateHash(stateRef.current);
+    if (!stateRef.current.settings.onboarded || !localHasData()) {
+      importCloudState(cloudState, data.updatedAtMs);
+      toast(t('cloudImported'));
+    } else if (sameDeviceKnown && !localDiverged) {
+      ui.syncStatus = 'synced'; bump();
+    } else if (localDiverged || metaRef.current.uid !== uidValue) {
+      ui.conflict = { cloudState, updatedAtMs: data.updatedAtMs };
+      ui.syncStatus = 'synced'; bump();
+    } else {
+      importCloudState(cloudState, data.updatedAtMs);
+    }
+    subscribeCloud(uidValue);
+  };
+  const resolveConflict = async (choice: string) => {
+    const conflict = ui.conflict;
+    ui.conflict = null;
+    if (!conflict) { bump(); return; }
+    if (choice === 'cloud') {
+      importCloudState(conflict.cloudState, conflict.updatedAtMs);
+      toast(t('cloudImported'));
+    } else if (choice === 'merge') {
+      mergeData(conflict.cloudState, true);
+      stateRef.current.settings.onboarded = true;
+      stateRef.current.settings.cloudProvider = 'firebase';
+      persistLocal(); bump();
+      await pushToCloud(true);
+      toast(t('cloudUploaded'));
+    } else {
+      stateRef.current.settings.onboarded = true;
+      stateRef.current.settings.cloudProvider = 'firebase';
+      persistLocal(); bump();
+      await pushToCloud(true);
+      toast(t('cloudUploaded'));
+    }
+    maybePromptPendingInvite();
+  };
+  const subscribeLedgers = (uidValue: string) => {
+    if (fbRef.current.ledgerUnsub) fbRef.current.ledgerUnsub();
+    const q = query(collection(fbRef.current.db!, 'ledgers'),
+      where('memberUids', 'array-contains', uidValue));
+    fbRef.current.ledgerUnsub = onSnapshot(q, snap => {
+      ledgersRef.current = snap.docs
+        .map(d => sanitizeLedger(d.data(), d.id))
+        .filter(Boolean) as Ledger[];
+      ledgersRef.current.sort((a, b) => a.name.localeCompare(b.name));
+      if (isSharedKey(ui.selectedAccountId) &&
+          !findLedger(ledgerIdFromKey(ui.selectedAccountId!))) {
+        ui.selectedAccountId = null;
+      }
+      bump();
+    }, err => console.warn('Ledgers listen failed', err));
+  };
+  const initFirebase = (): boolean => {
+    const config = getFirebaseConfig();
+    if (!config) return false;
+    if (fbRef.current.ready) return true;
+    try {
+      const app = getApps().length ? getApp() : initializeApp(config);
+      const auth = getAuth(app);
+      const db = getFirestore(app);
+      enableIndexedDbPersistence(db).catch(() => { /* multi-tab etc. */ });
+      fbRef.current.db = db;
+      fbRef.current.ready = true;
+      onAuthStateChanged(auth, (user: User | null) => {
+        ui.cloudUser = user
+          ? { uid: user.uid, email: user.email, displayName: user.displayName } : null;
+        if (user) {
+          stateRef.current.settings.cloudProvider = 'firebase';
+          persistLocal();
+          subscribeLedgers(user.uid);
+          handleCloudLogin(user.uid);
+        } else {
+          if (fbRef.current.unsub) { fbRef.current.unsub(); fbRef.current.unsub = null; }
+          if (fbRef.current.ledgerUnsub) { fbRef.current.ledgerUnsub(); fbRef.current.ledgerUnsub = null; }
+          ledgersRef.current = [];
+          ui.invites = []; ui.latestInvite = null;
+          if (isSharedKey(ui.selectedAccountId)) ui.selectedAccountId = null;
+          ui.syncStatus = 'local'; ui.conflict = null;
+          bump();
+        }
+      });
+      return true;
+    } catch (err) {
+      console.warn('Firebase init failed', err);
+      return false;
+    }
+  };
+  const authError = (err: any) => toast(t('loginFailed', { msg: (err && (err.code || err.message)) || '' }));
+  const googleLogin = async () => {
+    ui.loginIntent = true;
+    if (!initFirebase()) return;
+    try { await signInWithPopup(getAuth(), new GoogleAuthProvider()); }
+    catch (err) { authError(err); }
+  };
+  const emailAuth = async (register: boolean) => {
+    ui.loginIntent = true;
+    if (!initFirebase()) return;
+    const email = ui.authEmail.trim(), password = ui.authPassword;
+    if (!email || !password) { authError({ message: 'email/password' }); return; }
+    try {
+      if (register) await createUserWithEmailAndPassword(getAuth(), email, password);
+      else await signInWithEmailAndPassword(getAuth(), email, password);
+    } catch (err) { authError(err); }
+  };
+
+  /* ---------- shared accounts ---------- */
+  const saveLedger = (ledger: Ledger) => {
+    if (!fbRef.current.ready || !ui.cloudUser) return Promise.resolve();
+    ledger.updatedAtMs = Date.now();
+    return updateDoc(doc(fbRef.current.db!, 'ledgers', ledger.id), {
+      name: ledger.name, entries: ledger.entries,
+      updatedAtMs: ledger.updatedAtMs, updatedAt: serverTimestamp(),
+      lastModifiedBy: ui.cloudUser.uid,
+    }).catch(err => { console.warn('Ledger save failed', err); toast(t('syncError')); });
+  };
+  const memberInfo = () => ({
+    displayName: ui.cloudUser!.displayName || null,
+    email: ui.cloudUser!.email || null,
+    joinedAt: new Date().toISOString(),
+  });
+  const createLedgerDoc = async (name: string, entries: Entry[]): Promise<Ledger> => {
+    const ref = doc(collection(fbRef.current.db!, 'ledgers'));
+    const now = new Date().toISOString();
+    const ledger: Ledger = {
+      id: ref.id, name, ownerUid: ui.cloudUser!.uid,
+      memberUids: [ui.cloudUser!.uid],
+      members: { [ui.cloudUser!.uid]: memberInfo() },
+      entries, createdAt: now, updatedAtMs: Date.now(),
+    };
+    await setDoc(ref, {
+      name: ledger.name, ownerUid: ledger.ownerUid,
+      memberUids: ledger.memberUids, members: ledger.members,
+      entries: ledger.entries, createdAt: now,
+      updatedAtMs: ledger.updatedAtMs, updatedAt: serverTimestamp(),
+      lastModifiedBy: ui.cloudUser!.uid,
+    });
+    return ledger;
+  };
+  const convertAccountToShared = async (accountId: string) => {
+    const acc = state.accounts.find(a => a.id === accountId);
+    if (!acc || !ui.cloudUser) return;
+    const moved = state.entries
+      .filter(e => e.accountId === acc.id)
+      .map(e => ({
+        ...e, accountId: null, accountName: acc.name,
+        createdByUid: e.createdByUid || ui.cloudUser!.uid,
+        createdByName: e.createdByName || myDisplayName(),
+      }));
+    try {
+      const ledger = await createLedgerDoc(acc.name, moved.map(e => ({ ...e })));
+      ledger.entries = ledger.entries.map(e => ({ ...e, accountId: ledger.id }));
+      ledgersRef.current = [...ledgersRef.current.filter(l => l.id !== ledger.id), ledger];
+      state.accounts = state.accounts.filter(a => a.id !== acc.id);
+      state.entries = state.entries.filter(e => e.accountId !== acc.id);
+      if (ui.selectedAccountId === acc.id) ui.selectedAccountId = sharedKey(ledger.id);
+      persistLocal(); scheduleCloudSave();
+      saveLedger(ledger);
+      ui.modal = { type: 'share', ledgerId: ledger.id };
+      loadInvites(ledger.id);
+      bump();
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+  };
+  const createSharedAccount = async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || !ui.cloudUser) return null;
+    const existing = allAccounts().find(a => a.name.toLowerCase() === trimmed.toLowerCase());
+    if (existing) { toast(t('accountExists')); return existing; }
+    try {
+      const ledger = await createLedgerDoc(trimmed, []);
+      ledgersRef.current = [...ledgersRef.current, ledger];
+      return findAccount(sharedKey(ledger.id));
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+      return null;
+    }
+  };
+  const inviteLink = (code: string) => {
+    const url = new URL(location.href);
+    url.search = ''; url.hash = '';
+    url.searchParams.set('invite', code);
+    return url.toString();
+  };
+  const generateInvite = async (ledgerId: string) => {
+    const ledger = findLedger(ledgerId);
+    if (!ledger || !ui.cloudUser) return;
+    const code = generateInviteCode();
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    try {
+      await setDoc(doc(fbRef.current.db!, 'invites', code), {
+        ledgerId, ledgerName: ledger.name, createdBy: ui.cloudUser.uid,
+        createdAt: new Date().toISOString(),
+        expiresAt: Timestamp.fromDate(expiresAt),
+        usedBy: null, revoked: false,
+      });
+      ui.latestInvite = { code, ledgerId };
+      await loadInvites(ledgerId);
+      bump();
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+  };
+  const loadInvites = async (ledgerId: string) => {
+    if (!fbRef.current.ready || !ui.cloudUser) return;
+    try {
+      const snap = await getDocs(query(collection(fbRef.current.db!, 'invites'),
+        where('createdBy', '==', ui.cloudUser.uid)));
+      ui.invites = snap.docs.map(d => {
+        const data: any = d.data();
+        return {
+          code: d.id, ledgerId: data.ledgerId, usedBy: data.usedBy, revoked: data.revoked,
+          expiresDate: data.expiresAt && data.expiresAt.toDate
+            ? data.expiresAt.toDate().toISOString().slice(0, 10) : '',
+        };
+      }).filter(inv => inv.ledgerId === ledgerId && !inv.usedBy && !inv.revoked);
+      bump();
+    } catch (err) { console.warn('Load invites failed', err); }
+  };
+  const revokeInvite = async (code: string) => {
+    try {
+      await updateDoc(doc(fbRef.current.db!, 'invites', code), { revoked: true });
+      ui.invites = ui.invites.filter(inv => inv.code !== code);
+      if (ui.latestInvite && ui.latestInvite.code === code) ui.latestInvite = null;
+      toast(t('inviteRevoked'));
+      bump();
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+  };
+  const validateInviteData = (data: any) => {
+    if (!data || data.revoked || data.usedBy) return false;
+    const exp = data.expiresAt && data.expiresAt.toDate ? data.expiresAt.toDate() : null;
+    return !!exp && exp.getTime() > Date.now();
+  };
+  const setPendingInvite = (code: string) => {
+    ui.pendingInvite = code;
+    localStorage.setItem(LS_PENDING_INVITE, code);
+  };
+  const clearPendingInvite = () => {
+    ui.pendingInvite = null;
+    localStorage.removeItem(LS_PENDING_INVITE);
+  };
+  const beginJoin = async (rawCode: string) => {
+    const code = normalizeInviteCode(rawCode);
+    if (!code) { toast(t('inviteInvalid')); return; }
+    if (!ui.cloudUser) {
+      setPendingInvite(code);
+      toast(t('invitePending'));
+      ui.page = 'settings';
+      bump();
+      return;
+    }
+    try {
+      const snap = await getDoc(doc(fbRef.current.db!, 'invites', code));
+      if (!snap.exists() || !validateInviteData(snap.data())) {
+        if (ui.pendingInvite === code) clearPendingInvite();
+        toast(t('inviteInvalid'));
+        return;
+      }
+      const data: any = snap.data();
+      if (findLedger(data.ledgerId)) { toast(t('joinedShared')); clearPendingInvite(); return; }
+      ui.modal = { type: 'join', code, ledgerName: data.ledgerName, ledgerId: data.ledgerId };
+      bump();
+    } catch (err: any) {
+      toast(t('joinFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+  };
+  const confirmJoin = async (code: string) => {
+    if (!ui.cloudUser) return;
+    const uidValue = ui.cloudUser.uid;
+    try {
+      await runTransaction(fbRef.current.db!, async (tx) => {
+        const inviteRef = doc(fbRef.current.db!, 'invites', code);
+        const inviteSnap = await tx.get(inviteRef);
+        if (!inviteSnap.exists() || !validateInviteData(inviteSnap.data())) {
+          throw new Error('invite-invalid');
+        }
+        const ledgerId = (inviteSnap.data() as any).ledgerId;
+        const ledgerRef = doc(fbRef.current.db!, 'ledgers', ledgerId);
+        tx.update(ledgerRef, {
+          memberUids: arrayUnion(uidValue),
+          ['members.' + uidValue]: memberInfo(),
+          lastInviteCode: code,
+          updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
+        });
+        tx.update(inviteRef, { usedBy: uidValue, usedAt: new Date().toISOString() });
+      });
+      clearPendingInvite();
+      ui.modal = null; ui.joinCode = '';
+      toast(t('joinedShared'));
+      bump();
+    } catch (err: any) {
+      if (err && err.message === 'invite-invalid') toast(t('inviteInvalid'));
+      else toast(t('joinFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+  };
+  const removeMember = async (ledgerId: string, memberUid: string) => {
+    const ledger = findLedger(ledgerId);
+    if (!ledger) return;
+    ledger.memberUids = ledger.memberUids.filter(u => u !== memberUid);
+    delete ledger.members[memberUid];
+    try {
+      await updateDoc(doc(fbRef.current.db!, 'ledgers', ledgerId), {
+        memberUids: ledger.memberUids,
+        ['members.' + memberUid]: deleteField(),
+        updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
+      });
+      toast(t('memberRemoved'));
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+    bump();
+  };
+  const leaveShared = async (ledgerId: string) => {
+    if (!ui.cloudUser) return;
+    const uidValue = ui.cloudUser.uid;
+    try {
+      await updateDoc(doc(fbRef.current.db!, 'ledgers', ledgerId), {
+        memberUids: arrayRemove(uidValue),
+        ['members.' + uidValue]: deleteField(),
+        updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
+      });
+      ledgersRef.current = ledgersRef.current.filter(l => l.id !== ledgerId);
+      if (ui.selectedAccountId === sharedKey(ledgerId)) ui.selectedAccountId = null;
+      ui.modal = null;
+      toast(t('leftShared'));
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+    bump();
+  };
+  const deleteShared = async (ledgerId: string) => {
+    try {
+      const snap = await getDocs(query(collection(fbRef.current.db!, 'invites'),
+        where('createdBy', '==', ui.cloudUser!.uid))).catch(() => null);
+      if (snap) {
+        const batch = writeBatch(fbRef.current.db!);
+        snap.docs.filter(d => (d.data() as any).ledgerId === ledgerId)
+          .forEach(d => batch.delete(d.ref));
+        await batch.commit().catch(() => {});
+      }
+      await deleteDoc(doc(fbRef.current.db!, 'ledgers', ledgerId));
+      ledgersRef.current = ledgersRef.current.filter(l => l.id !== ledgerId);
+      if (ui.selectedAccountId === sharedKey(ledgerId)) ui.selectedAccountId = null;
+      ui.modal = null;
+      toast(t('sharedDeleted'));
+    } catch (err: any) {
+      toast(t('shareFailed', { msg: (err && (err.code || err.message)) || '' }));
+    }
+    bump();
+  };
+  const copyText = async (text: string) => {
+    try { await navigator.clipboard.writeText(text); toast(t('copied')); }
+    catch {
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta);
+      ta.select(); document.execCommand('copy'); ta.remove();
+      toast(t('copied'));
+    }
+  };
+  const syncLabel = () => {
+    if (!ui.cloudUser) return t('syncLocal');
+    return ({
+      syncing: t('syncing'), synced: t('synced'), offline: t('offline'),
+      error: t('syncError'), local: t('syncLocal'),
+    } as any)[ui.syncStatus] || t('syncLocal');
+  };
+
+  /* ---------- init ---------- */
+  useEffect(() => {
+    document.documentElement.lang =
+      ({ yue: 'zh-Hant-HK', zh: 'zh-Hant', en: 'en', ja: 'ja' } as any)[state.settings.language] || 'zh-Hant';
+    document.title = t('appName');
+  });
+  useEffect(() => {
+    try {
+      const code = normalizeInviteCode(new URLSearchParams(location.search).get('invite'));
+      if (code) {
+        setPendingInvite(code);
+        const url = new URL(location.href);
+        url.searchParams.delete('invite');
+        history.replaceState(null, '', url.toString());
+      }
+    } catch { /* ignore */ }
+    initFirebase();
+    // Daily FX refresh
+    (async () => {
+      const today = todayHK();
+      if (stateRef.current.fx && stateRef.current.fx.date === today && stateRef.current.fx.rates) return;
+      try {
+        const res = await fetch('https://open.er-api.com/v6/latest/USD');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data || !data.rates) return;
+        const rates: Record<string, number> = {};
+        for (const code of CURRENCY_CODES) {
+          const apiCode = CURRENCIES[code].api || code;
+          if (typeof data.rates[apiCode] === 'number') rates[code] = data.rates[apiCode];
+        }
+        stateRef.current.fx = { date: today, rates };
+        persistLocal();
+        bump();
+      } catch { /* offline: keep cache/seed */ }
+    })();
+    const onOnline = () => {
+      if (ui.cloudUser) { ui.syncStatus = 'syncing'; bump(); scheduleCloudSave(); }
+    };
+    const onOffline = () => { if (ui.cloudUser) { ui.syncStatus = 'offline'; bump(); } };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && (ui.editingEntryId || ui.editingAmountId)) {
+        ui.editingEntryId = null; ui.editingAmountId = null; bump();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('keydown', onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ---------- pointer: slider + drag ---------- */
+  const sliderRef = useRef<any>(null);
+  const onSliderDown = (e: React.PointerEvent) => {
+    sliderRef.current = {
+      startY: e.clientY, startMinor: ui.amountMinor, startTime: Date.now(), moved: false,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  const onSliderMove = (e: React.PointerEvent) => {
+    const s = sliderRef.current;
+    if (!s) return;
+    const disp = s.startY - e.clientY;
+    if (Math.abs(disp) > 6) s.moved = true;
+    const stepMinor = Math.round(CURRENCIES[ui.selectedCurrency].step * minorFactor(ui.selectedCurrency));
+    const beyond = Math.max(0, Math.abs(disp) - 12); // dulled start
+    const steps = Math.floor(Math.pow(beyond / 8, 1.8));
+    ui.amountMinor = Math.max(0, s.startMinor + Math.sign(disp) * steps * stepMinor);
+    const diffMajor = (ui.amountMinor - s.startMinor) / minorFactor(ui.selectedCurrency);
+    ui.deltaText = diffMajor === 0 ? ''
+      : (diffMajor > 0 ? '+' : '−') + formatMoney(Math.abs(diffMajor), ui.selectedCurrency);
+    bump();
+  };
+  const onSliderUp = (e: React.PointerEvent) => {
+    const s = sliderRef.current;
+    if (!s) return;
+    sliderRef.current = null;
+    ui.deltaText = '';
+    if (!s.moved && Date.now() - s.startTime < 400) {
+      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const unit = minorFactor(ui.selectedCurrency);
+      ui.amountMinor = Math.max(0, ui.amountMinor +
+        (e.clientY < rect.top + rect.height / 2 ? unit : -unit));
+    }
+    bump();
+  };
+
+  const dragRef = useRef<any>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const dragHandlers = (kind: string) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      dragRef.current = { kind, startX: e.clientX, startY: e.clientY, dragging: false };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.kind !== kind) return;
+      if (!d.dragging && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 14) {
+        if (ui.amountMinor <= 0) { dragRef.current = null; return; }
+        d.dragging = true;
+        const ghost = document.createElement('div');
+        ghost.className = 'fixed z-[90] pointer-events-none bg-[var(--accent)] text-[var(--on-accent)] font-bold rounded-2xl px-4 py-2.5 shadow-xl text-xl tabular-nums whitespace-nowrap';
+        ghost.textContent = formatMoney(amountMajor(), ui.selectedCurrency) +
+          (ui.description.trim() ? ' · ' + ui.description.trim() : '');
+        document.body.appendChild(ghost);
+        ghostRef.current = ghost;
+        if (navigator.vibrate) navigator.vibrate(10);
+        (document.activeElement as HTMLElement)?.blur?.();
+      }
+      if (d.dragging && ghostRef.current) {
+        ghostRef.current.style.left = e.clientX + 'px';
+        ghostRef.current.style.top = e.clientY + 'px';
+        ghostRef.current.style.transform = 'translate(-50%,-130%)';
+        document.querySelectorAll('[data-account-tile]').forEach(el =>
+          (el as HTMLElement).style.outline = '');
+        const under = document.elementFromPoint(e.clientX, e.clientY);
+        const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
+        if (tile) tile.style.outline = '3px solid var(--accent)';
+        e.preventDefault();
+      }
+    },
+    onPointerUp: (e: React.PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.kind !== kind) return;
+      dragRef.current = null;
+      if (d.dragging) {
+        ui.suppressClickUntil = Date.now() + 350;
+        const under = document.elementFromPoint(e.clientX, e.clientY);
+        const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
+        if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
+        document.querySelectorAll('[data-account-tile]').forEach(el =>
+          (el as HTMLElement).style.outline = '');
+        if (tile) saveEntry(tile.dataset.accountTile || null);
+      }
+      // plain tap on amount: the overlaid input already focused natively
+    },
+    onPointerCancel: () => {
+      dragRef.current = null;
+      if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
+    },
+  });
+
+  const longPressRef = useRef<any>(null);
+  const tileHandlers = (acc: AccountView) => ({
+    onPointerDown: () => {
+      longPressRef.current = setTimeout(() => {
+        ui.suppressClickUntil = Date.now() + 400;
+        if (navigator.vibrate) navigator.vibrate(15);
+        ui.modal = { type: 'account-menu', accountId: acc.id };
+        bump();
+      }, 550);
+    },
+    onPointerUp: () => clearTimeout(longPressRef.current),
+    onPointerLeave: () => clearTimeout(longPressRef.current),
+    onPointerCancel: () => clearTimeout(longPressRef.current),
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    onClick: () => {
+      if (Date.now() < ui.suppressClickUntil) return;
+      ui.selectedAccountId = ui.selectedAccountId === acc.id ? null : acc.id;
+      bump();
+    },
+  });
+
+  /* ---------- render helpers ---------- */
+  const topbar = () => (
+    <div className="sticky top-0 z-20 flex items-center justify-end pt-[calc(10px+env(safe-area-inset-top))] pb-2.5 bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] backdrop-blur-[10px]">
+      <button type="button" className={C.iconBtn} aria-label={t('settings')}
+        onClick={() => { ui.page = 'settings'; bump(); }}>⚙</button>
+    </div>
+  );
+  const tabbar = () => (
+    <nav className="fixed left-0 right-0 bottom-0 z-30 bg-[var(--surface)] border-t border-[var(--border)] pb-safe">
+      <div className="max-w-md mx-auto grid grid-cols-3">
+        {([['entry', t('tabEntry')], ['today', t('tabToday')], ['history', t('tabHistory')]] as const)
+          .map(([key, label]) => (
+            <button key={key} type="button"
+              className={`relative border-0 bg-transparent py-3.5 text-base ${ui.tab === key ? 'text-[var(--accent)] font-bold' : 'text-[var(--dim)] font-medium'}`}
+              onClick={() => { ui.tab = key; ui.page = 'main'; ui.editingEntryId = null; ui.editingAmountId = null; bump(); }}>
+              {ui.tab === key && <span className="absolute top-0 left-8 right-8 h-0.5 rounded-full bg-[var(--accent)]" />}
+              {label}
+            </button>
+          ))}
+      </div>
+    </nav>
+  );
+
+  const entryPage = () => {
+    const { digits, decimals } = digitModel();
+    const longPrefix = CURRENCIES[ui.selectedCurrency].label.length > 3;
+    const n = digits.length;
+    let size = n <= 4 ? 48 : n === 5 ? 46 : n === 6 ? 42 : n === 7 ? 38 : n === 8 ? 32 : 28;
+    if (longPrefix) size -= 4;
+    const colW = Math.max(21, Math.round(size * 0.75));
+    const today = todayHK();
+    const entriesAll = allEntries();
+    const selectedAcc = findAccount(ui.selectedAccountId);
+    const saveLabel = selectedAcc
+      ? t('saveTo', { account: selectedAcc.name }) : t('saveUncat');
+    return (
+      <>
+        {topbar()}
+        <div className="flex flex-wrap justify-center gap-1 pt-1 pb-2">
+          {state.settings.enabledCurrencies.map(code => (
+            <button key={code} type="button"
+              className={ui.selectedCurrency === code
+                ? 'border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-4 py-2 font-semibold text-base'
+                : 'border border-[var(--border)] bg-[var(--surface)] rounded-full px-4 py-2 font-semibold text-base text-[var(--dim)]'}
+              onClick={() => selectCurrency(code)}>
+              {code === state.settings.mainCurrency ? '★ ' : ''}{code}
+            </button>
+          ))}
+        </div>
+        <div className="text-center text-[var(--dim)] text-[11px] min-h-[18px] my-0.5">{rateLineText()}</div>
+
+        <div className="relative flex items-center justify-center gap-1.5 py-2">
+          <div className="relative flex items-start justify-center tabular-nums select-none touch-none px-1 py-0.5 rounded-xl"
+            {...dragHandlers('amount')}>
+            <div className="font-semibold text-[var(--dim)] whitespace-nowrap mr-1.5"
+              style={{ fontSize: longPrefix ? 22 : 28, marginTop: 30 }}>
+              {CURRENCIES[ui.selectedCurrency].label}
+            </div>
+            <div className="flex items-start">
+              {digits.map((d, i) => (
+                <span key={i} className="contents">
+                  {decimals > 0 && d.isDecimalStart && (
+                    <div className="font-bold leading-[1.08] pt-9" style={{ fontSize: size }}>.</div>
+                  )}
+                  <div className="flex flex-col items-center">
+                    <button type="button" aria-label="▲"
+                      className="relative z-[3] border-0 bg-transparent text-[var(--dim)] text-2xl font-light leading-none h-9 px-1.5 rounded-lg active:bg-[var(--accent-soft)]"
+                      onClick={() => digitStep(d.place, 1)}>⌃</button>
+                    <div className={`font-bold leading-[1.08] text-center ${d.leading ? 'text-[var(--dim)] opacity-50' : ''}`}
+                      style={{ fontSize: size, width: colW }}>{d.digit}</div>
+                    <button type="button" aria-label="▼"
+                      className="relative z-[3] border-0 bg-transparent text-[var(--dim)] text-2xl font-light leading-none h-9 px-1.5 rounded-lg active:bg-[var(--accent-soft)]"
+                      onClick={() => digitStep(d.place, -1)}>⌄</button>
+                  </div>
+                </span>
+              ))}
+            </div>
+            <input type="text"
+              inputMode={decimals === 0 ? 'numeric' : 'decimal'}
+              autoComplete="off" aria-label={t('amount')}
+              className="absolute inset-0 w-full h-full opacity-0 z-[2] border-0 outline-none bg-transparent text-transparent caret-transparent text-base touch-none appearance-none"
+              value={ui.amountMinor === 0 ? '' : String(amountMajor())}
+              onFocus={e => e.target.select()}
+              onChange={e => {
+                const value = parseFloat(e.target.value);
+                setAmountMajor(isFinite(value) ? value : 0);
+                bump();
+              }} />
+          </div>
+          <div className="w-9 shrink-0 grid place-items-center">
+            <button type="button" aria-label={t('clearAmount')}
+              className={`w-9 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[17px] leading-none ${ui.amountMinor > 0 ? 'visible' : 'invisible'}`}
+              onClick={() => { ui.amountMinor = 0; bump(); }}>×</button>
+          </div>
+          <div role="slider" aria-label={t('sliderHint')}
+            className="shrink-0 w-12 h-32 rounded-full border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-between py-2.5 text-[28px] font-light text-[var(--dim)] touch-none select-none active:bg-[var(--accent)] active:text-[var(--on-accent)]"
+            onPointerDown={onSliderDown} onPointerMove={onSliderMove}
+            onPointerUp={onSliderUp} onPointerCancel={onSliderUp}>
+            <span>⌃</span><span>⌄</span>
+          </div>
+        </div>
+        <div className="text-center text-[var(--accent)] font-bold min-h-5 text-sm">{ui.deltaText}</div>
+        <div className="text-center text-[var(--dim)] text-sm min-h-10">{t('sliderHint')}</div>
+        <input type="text" placeholder={t('descPlaceholder')} autoComplete="off"
+          className="w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3.5 text-lg text-left outline-none focus:border-[var(--accent)]"
+          value={ui.description}
+          onChange={e => { ui.description = e.target.value; bump(); }} />
+        <button type="button"
+          className="w-full mt-3 border-0 rounded-2xl bg-[var(--accent)] text-[var(--on-accent)] text-lg font-semibold p-4 touch-none select-none"
+          {...dragHandlers('save')}
+          onClick={() => {
+            if (Date.now() < ui.suppressClickUntil) return;
+            saveEntry(ui.selectedAccountId);
+          }}>
+          {saveLabel}
+        </button>
+
+        <div className="text-base font-semibold text-[var(--dim)] mt-5 mb-2">{t('accounts')}</div>
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+          {allAccounts().map(acc => {
+            const todays = entriesAll.filter(e => e.accountId === acc.id && e.date === today);
+            const totals = totalsByCurrency(todays);
+            const todayText = totals.length
+              ? totals.map(([c, amt]) => formatMoney(amt, c)).join(' · ')
+              : formatMoney(0, state.settings.mainCurrency);
+            const selected = ui.selectedAccountId === acc.id;
+            return (
+              <button key={acc.id} type="button" data-account-tile={acc.id}
+                className={`border rounded-2xl px-3 py-2.5 min-h-[76px] flex flex-col items-start justify-center gap-1 text-left select-none ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+                {...tileHandlers(acc)}>
+                <span className="text-base font-semibold break-words">{acc.shared ? '👥 ' : ''}{acc.name}</span>
+                <span className={`text-[11px] tabular-nums ${selected ? 'opacity-75' : 'text-[var(--dim)]'}`}>{todayText}</span>
+              </button>
+            );
+          })}
+          {!ui.addAccountOpen && (
+            <button type="button"
+              className="border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-2.5 min-h-[76px] text-[var(--dim)] font-semibold text-left"
+              onClick={() => { ui.addAccountOpen = true; bump(); }}>
+              {t('addAccount')}
+            </button>
+          )}
+          {ui.addAccountOpen && (
+            <form className="col-span-2 min-h-[76px] border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"
+              onSubmit={async e => {
+                e.preventDefault();
+                const input = (e.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
+                const name = input.value;
+                if (ui.createSharedChecked) {
+                  if (!ui.cloudUser) { toast(t('shareNeedsLogin')); return; }
+                  const acc = await createSharedAccount(name);
+                  if (acc) { ui.selectedAccountId = acc.id; ui.addAccountOpen = false; ui.createSharedChecked = false; }
+                } else {
+                  const acc = addAccount(name);
+                  if (acc) { ui.selectedAccountId = acc.id; ui.addAccountOpen = false; }
+                }
+                bump();
+              }}>
+              <input type="text" autoFocus autoComplete="off"
+                placeholder={state.settings.language === 'en' ? 'e.g. Cash'
+                  : state.settings.language === 'ja' ? '例：現金' : '例如：現金'}
+                className="flex-1 min-w-0 bg-transparent border-0 outline-none text-base px-2 py-1.5"
+                onKeyDown={e => {
+                  if (e.key === 'Escape') { ui.addAccountOpen = false; bump(); }
+                }} />
+              <button type="submit"
+                className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-xl px-3 py-1.5 text-sm font-semibold shrink-0">
+                {state.settings.language === 'en' ? 'OK' : state.settings.language === 'ja' ? '確定' : '確定'}
+              </button>
+              <button type="button" aria-label={t('cancel')}
+                className="w-8 h-8 rounded-full border-0 bg-transparent text-[var(--dim)] text-lg leading-none shrink-0"
+                onClick={() => { ui.addAccountOpen = false; bump(); }}>×</button>
+            </form>
+          )}
+        </div>
+        {ui.addAccountOpen && (
+          <label className="flex items-center gap-2 text-sm mt-2.5">
+            <input type="checkbox" checked={ui.createSharedChecked}
+              onChange={e => { ui.createSharedChecked = e.target.checked; bump(); }} />
+            {t('createShared')}
+          </label>
+        )}
+        {tabbar()}
+      </>
+    );
+  };
+
+  const applyFilters = (entries: Entry[]) => {
+    const f = ui.filters;
+    return entries.filter(e => {
+      if (f.accounts.size && !f.accounts.has(e.accountId || '__none__')) return false;
+      if (f.currencies.size && !f.currencies.has(e.currency)) return false;
+      if (f.query && !e.description.toLowerCase().includes(f.query.toLowerCase())) return false;
+      return true;
+    });
+  };
+
+  const entryRow = (e: Entry) => {
+    const editing = ui.editingEntryId === e.id;
+    return (
+      <div key={e.id} className="flex items-center gap-2.5 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3 my-2">
+        <div className="flex-1 min-w-0">
+          {editing ? (
+            <form className="flex gap-1.5 w-full" onSubmit={ev => {
+              ev.preventDefault();
+              const located = locateEntry(e.id);
+              const input = (ev.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
+              if (located) {
+                located.entry.description = input.value.trim();
+                located.entry.updatedAt = new Date().toISOString();
+                if (located.ledger) saveLedger(located.ledger);
+                else { persistLocal(); scheduleCloudSave(); }
+              }
+              ui.editingEntryId = null; bump();
+            }}>
+              <input type="text" autoFocus defaultValue={e.description}
+                placeholder={t('descPlaceholder')} autoComplete="off"
+                ref={el => { el?.select(); }}
+                className="flex-1 min-w-0 w-full border border-[var(--accent)] rounded-xl px-3 py-2.5 text-base bg-[var(--surface)] outline-none" />
+              <button type="submit" className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-2xl px-3 py-2 text-sm font-semibold shrink-0">{t('save')}</button>
+              <button type="button" className="border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-2 text-sm font-semibold shrink-0"
+                onClick={() => { ui.editingEntryId = null; bump(); }}>{t('cancel')}</button>
+            </form>
+          ) : (
+            <div className={`text-base font-medium break-words ${e.description ? '' : 'text-[var(--dim)] font-semibold'}`}
+              onClick={() => { ui.editingEntryId = e.id; ui.editingAmountId = null; bump(); }}>
+              {e.description || t('addDesc')}
+            </div>
+          )}
+          <div className="flex gap-2 items-center mt-1 flex-wrap">
+            <button type="button" title={t('chooseAccount')}
+              className="border border-[var(--border)] bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]"
+              onClick={() => { ui.modal = { type: 'reassign', entryId: e.id }; bump(); }}>
+              {e.accountId ? accountDisplayName(e) + ' ▾' : t('addCategory')}
+            </button>
+            <span className="text-[var(--dim)] text-sm">
+              {entryTimeText(e)}
+              {e.sharedLedgerId && e.createdByName ? ' · 👥 ' + t('recordedBy', { name: e.createdByName }) : ''}
+            </span>
+          </div>
+        </div>
+        {!editing && (ui.editingAmountId === e.id ? (
+          <form className="flex gap-1.5 items-center" onSubmit={ev => {
+            ev.preventDefault();
+            const located = locateEntry(e.id);
+            const input = (ev.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
+            const value = Number(input.value.replace(/,/g, ''));
+            if (!located || !isFinite(value) || value <= 0) { toast(t('enterAmount')); return; }
+            const factor = Math.pow(10, CURRENCIES[located.entry.currency].decimals);
+            located.entry.amount = Math.round(value * factor) / factor;
+            located.entry.updatedAt = new Date().toISOString();
+            if (located.ledger) saveLedger(located.ledger);
+            else { persistLocal(); scheduleCloudSave(); }
+            ui.editingAmountId = null; bump();
+          }}>
+            <span className="text-[var(--dim)] text-sm">{CURRENCIES[e.currency].label}</span>
+            <input type="text" autoFocus defaultValue={e.amount}
+              inputMode={CURRENCIES[e.currency].decimals ? 'decimal' : 'numeric'}
+              autoComplete="off" aria-label={t('amount')}
+              ref={el => { el?.select(); }}
+              className="w-24 border border-[var(--accent)] rounded-[10px] px-2.5 py-2 text-base bg-[var(--surface)] tabular-nums text-right outline-none" />
+            <button type="submit" className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-2xl px-3 py-2 text-sm font-semibold shrink-0">{t('save')}</button>
+            <button type="button" className="border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-2 text-sm font-semibold shrink-0"
+              onClick={() => { ui.editingAmountId = null; bump(); }}>{t('cancel')}</button>
+          </form>
+        ) : (
+          <button type="button" title={t('editAmount')}
+            className="text-base font-semibold tabular-nums whitespace-nowrap border-0 bg-transparent px-0.5 py-1.5"
+            onClick={() => { ui.editingAmountId = e.id; ui.editingEntryId = null; bump(); }}>
+            {formatMoney(e.amount, e.currency)}
+          </button>
+        ))}
+        {!editing && (
+          <button type="button" aria-label={t('delete')}
+            className="border-0 bg-transparent text-[var(--dim)] text-lg w-9 h-9 p-1.5 rounded-full shrink-0"
+            onClick={() => {
+              ui.modal = {
+                type: 'confirm', title: t('confirmDeleteEntry'), confirmLabel: t('delete'),
+                onConfirm: () => {
+                  const located = locateEntry(e.id);
+                  if (located && located.ledger) {
+                    located.ledger.entries = located.ledger.entries.filter(x => x.id !== e.id);
+                    saveLedger(located.ledger);
+                  } else {
+                    state.entries = state.entries.filter(x => x.id !== e.id);
+                    persistLocal(); scheduleCloudSave();
+                  }
+                  bump();
+                },
+              };
+              bump();
+            }}>🗑</button>
+        )}
+      </div>
+    );
+  };
+
+  const listArea = (scopeEntries: Entry[], grouped: boolean) => {
+    const filtered = applyFilters(scopeEntries);
+    const totals = totalsByCurrency(filtered);
+    const head = (
+      <>
+        <div className="flex items-center justify-between mt-2.5">
+          <span className="text-[var(--dim)] text-sm">{t('summaryCount', { n: filtered.length })}</span>
+        </div>
+        <div className="flex flex-wrap gap-2 my-2">
+          {totals.map(([c, amt]) => (
+            <span key={c} className="bg-[var(--accent-soft)] text-[var(--accent)] rounded-full px-3.5 py-1.5 font-bold tabular-nums">
+              {formatMoney(amt, c)}
+            </span>
+          ))}
+        </div>
+      </>
+    );
+    if (!filtered.length) {
+      return <>{head}<div className="text-center text-[var(--dim)] py-8 px-3">{t('noRecords')}</div></>;
+    }
+    if (!grouped) {
+      return <>{head}{[...filtered]
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+        .map(entryRow)}</>;
+    }
+    const byDay = new Map<string, Entry[]>();
+    for (const e of filtered) {
+      if (!byDay.has(e.date)) byDay.set(e.date, []);
+      byDay.get(e.date)!.push(e);
+    }
+    const days = [...byDay.keys()].sort().reverse();
+    return (
+      <>{head}{days.map(day => {
+        const dayEntries = byDay.get(day)!;
+        const subtotals = totalsByCurrency(dayEntries)
+          .map(([c, amt]) => formatMoney(amt, c)).join(' · ');
+        return (
+          <div key={day}>
+            <div className="flex justify-between items-baseline gap-2.5 mt-5 mb-1.5 font-semibold text-base">
+              <span>{day}</span>
+              <span className="text-[var(--dim)] text-sm font-medium text-right tabular-nums">{subtotals}</span>
+            </div>
+            {[...dayEntries]
+              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .map(entryRow)}
+          </div>
+        );
+      })}</>
+    );
+  };
+
+  const filtersView = () => {
+    const f = ui.filters;
+    const accOpts = allAccounts().map(a => ({ key: a.id, label: (a.shared ? '👥 ' : '') + a.name }));
+    const known = new Set(allAccounts().map(a => a.id));
+    const orphans = new Map<string, string>();
+    for (const e of allEntries()) {
+      if (e.accountId && !known.has(e.accountId) && e.accountName) orphans.set(e.accountId, e.accountName);
+    }
+    for (const [id, name] of orphans) accOpts.push({ key: id, label: name });
+    accOpts.push({ key: '__none__', label: t('uncategorized') });
+    const present = new Set(allEntries().map(e => e.currency));
+    const curOpts = CURRENCY_CODES.filter(c => present.has(c) || state.settings.enabledCurrencies.includes(c));
+    const toggle = (set: Set<string>, key: string) => {
+      if (set.has(key)) set.delete(key); else set.add(key);
+      bump();
+    };
+    return (
+      <div className={C.card}>
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold m-0">{t('filters')}</h2>
+          <button type="button" className={C.linkBtn}
+            onClick={() => { ui.filters = { accounts: new Set(), currencies: new Set(), query: '' }; bump(); }}>
+            {t('clearFilter')}
+          </button>
+        </div>
+        <div className="my-2.5">
+          <div className="text-xs font-bold text-[var(--dim)] mb-1.5">{t('filterAccount')}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {accOpts.map(o => (
+              <button key={o.key} type="button"
+                className={f.accounts.has(o.key) ? C.chipSel : C.chip}
+                onClick={() => toggle(f.accounts, o.key)}>
+                {f.accounts.has(o.key) ? '✓ ' : ''}{o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="my-2.5">
+          <div className="text-xs font-bold text-[var(--dim)] mb-1.5">{t('filterCurrency')}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {curOpts.map(code => (
+              <button key={code} type="button"
+                className={f.currencies.has(code) ? C.chipSel : C.chip}
+                onClick={() => toggle(f.currencies, code)}>
+                {f.currencies.has(code) ? '✓ ' : ''}{code}
+              </button>
+            ))}
+          </div>
+        </div>
+        <input type="search" placeholder={t('searchDesc')} autoComplete="off"
+          className="w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base outline-none focus:border-[var(--accent)]"
+          value={f.query}
+          onChange={e => { f.query = e.target.value; bump(); }} />
+      </div>
+    );
+  };
+
+  const todayPage = () => {
+    const day = ui.selectedDate;
+    const dayEntries = allEntries().filter(e => e.date === day);
+    const totals = totalsByCurrency(dayEntries);
+    const byAcc = new Map<string, { name: string; entries: Entry[] }>();
+    for (const e of dayEntries) {
+      const key = e.accountId || '__none__';
+      if (!byAcc.has(key)) byAcc.set(key, { name: accountDisplayName(e), entries: [] });
+      byAcc.get(key)!.entries.push(e);
+    }
+    const [y, m, d] = day.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const weekday = new Intl.DateTimeFormat(localeOf(state.settings.language),
+      { timeZone: 'UTC', weekday: 'long' }).format(dt);
+    const title = state.settings.language === 'en'
+      ? new Intl.DateTimeFormat('en', { timeZone: 'UTC', month: 'long', day: 'numeric' }).format(dt) + ' ' + weekday
+      : state.settings.language === 'ja'
+        ? `${m}月${d}日 ${weekday}`
+        : `${m}月${d}日 ${weekday}`;
+    const isToday = day === todayHK();
+    return (
+      <>
+        {topbar()}
+        <div className="flex items-center justify-between gap-2 my-2">
+          <button type="button" aria-label={t('prevDay').replace('‹ ', '')}
+            className="border border-[var(--border)] bg-[var(--surface)] rounded-full w-11 h-11 p-0 text-2xl leading-none grid place-items-center text-[var(--dim)] shrink-0"
+            onClick={() => { ui.selectedDate = addDays(day, -1); bump(); }}>‹</button>
+          <div className="text-center">
+            <div className="font-bold text-xl flex items-center justify-center gap-2">
+              {title}
+              {isToday && (
+                <span className="bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-2.5 py-0.5 text-xs font-semibold">
+                  {t('today')}
+                </span>
+              )}
+            </div>
+            <div className="text-[var(--dim)] text-xs tabular-nums">{day}</div>
+          </div>
+          <button type="button" aria-label={t('nextDay').replace(' ›', '')} disabled={isToday}
+            className="border border-[var(--border)] bg-[var(--surface)] rounded-full w-11 h-11 p-0 text-2xl leading-none grid place-items-center text-[var(--dim)] shrink-0"
+            onClick={() => { if (!isToday) { ui.selectedDate = addDays(day, 1); bump(); } }}>›</button>
+        </div>
+        <div className="flex items-center justify-center gap-3">
+          <input type="date" value={day} max={todayHK()}
+            className="border border-[var(--border)] bg-[var(--surface)] rounded-[10px] px-2.5 py-1.5"
+            onChange={e => { if (e.target.value) { ui.selectedDate = e.target.value; bump(); } }} />
+          {!isToday && (
+            <button type="button" className={C.linkBtn}
+              onClick={() => { ui.selectedDate = todayHK(); bump(); }}>{t('backToday')}</button>
+          )}
+        </div>
+        <div className="bg-[var(--surface)] border border-[var(--border)] rounded-3xl px-5 py-4 my-3 text-center">
+          <div className="text-sm text-[var(--dim)]">{t('dayTotal')}</div>
+          {totals.length ? totals.map(([c, amt]) => (
+            <div key={c} className="text-3xl font-bold tabular-nums">{formatMoney(amt, c)}</div>
+          )) : <div className="text-[var(--dim)]">{t('noRecords')}</div>}
+          {byAcc.size > 0 && (
+            <div className="text-left mt-3">
+              <h3 className="text-sm font-semibold mt-3.5 mb-2">{t('byAccount')}</h3>
+              {[...byAcc.values()].map((g, i) => (
+                <div key={i} className="flex justify-between gap-2.5 py-2 border-b border-[var(--border)] last:border-b-0">
+                  <span>{g.name}</span>
+                  <span className="tabular-nums">{totalsByCurrency(g.entries).map(([c, amt]) => formatMoney(amt, c)).join(' · ')}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {filtersView()}
+        {listArea(dayEntries, false)}
+        {tabbar()}
+      </>
+    );
+  };
+
+  const historyPage = () => (
+    <>
+      {topbar()}
+      <h1 className="text-xl font-bold mt-1 mb-3">{t('tabHistory')}</h1>
+      {filtersView()}
+      {listArea(allEntries(), true)}
+      {tabbar()}
+    </>
+  );
+
+  const currencyRows = () => {
+    const q = ui.currencySearch.trim().toLowerCase();
+    return CURRENCY_CODES
+      .filter(code => !q || code.toLowerCase().includes(q) ||
+        CURRENCIES[code].label.toLowerCase().includes(q) ||
+        currencyName(code, state.settings.language).toLowerCase().includes(q))
+      .map(code => {
+        const enabled = state.settings.enabledCurrencies.includes(code);
+        const isMain = state.settings.mainCurrency === code;
+        return (
+          <div key={code} className={C.optionRow}>
+            <button type="button" className="flex items-center gap-2 border-0 bg-transparent text-left flex-1 p-0"
+              onClick={() => toggleCurrency(code)}>
+              <span className="text-[var(--accent)] font-extrabold min-w-[22px] text-center">{enabled ? '✓' : ''}</span>
+              <span><strong>{CURRENCIES[code].label}</strong>
+                <span className="text-[var(--dim)] text-sm"> {code} · {currencyName(code, state.settings.language)}</span>
+              </span>
+            </button>
+            <button type="button" aria-label={t('setMain')}
+              className={`border-0 bg-transparent text-xl px-2 py-1 ${isMain ? 'text-amber-600' : 'text-[var(--dim)]'}`}
+              onClick={() => setMainCurrency(code)}>{isMain ? '★' : '☆'}</button>
+          </div>
+        );
+      });
+  };
+
+  const authForm = () => (
+    <>
+      <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`} onClick={googleLogin}>
+        {t('googleLogin')}
+      </button>
+      <p className="text-[var(--dim)] text-sm">{t('popupHint')}</p>
+      <input type="email" placeholder={t('email')} autoComplete="email" className={C.input}
+        value={ui.authEmail} onChange={e => { ui.authEmail = e.target.value; bump(); }} />
+      <input type="password" placeholder={t('password')} autoComplete="current-password" className={C.input}
+        value={ui.authPassword} onChange={e => { ui.authPassword = e.target.value; bump(); }} />
+      <div className="flex gap-2">
+        <button type="button" className={`${C.btnPrimary} flex-1`} onClick={() => emailAuth(false)}>{t('login')}</button>
+        <button type="button" className={`${C.btn} flex-1`} onClick={() => emailAuth(true)}>{t('register')}</button>
+      </div>
+    </>
+  );
+
+  const cloudSection = () => {
+    const configured = !!getFirebaseConfig();
+    return (
+      <div className={C.card}>
+        <h2 className="text-base font-semibold mt-0 mb-2.5">{t('cloud')}</h2>
+        {!configured ? (
+          <>
+            <p className="text-[var(--dim)] text-sm leading-relaxed">{t('cloudNotConfigured')}</p>
+            <p className="text-sm">{t('pasteConfig')}</p>
+            <textarea placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+              className="w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-2.5 font-mono text-[13px] min-h-24 my-1.5"
+              value={ui.configText} onChange={e => { ui.configText = e.target.value; bump(); }} />
+            <button type="button" className={`${C.btn} ${C.btnBlock}`} onClick={() => {
+              try {
+                const cfg = parseConfigText(ui.configText);
+                if (!cfg.apiKey || !cfg.projectId) throw new Error('bad');
+                localStorage.setItem(LS_CONFIG, JSON.stringify(cfg));
+                if (initFirebase()) toast(t('configSaved'));
+                bump();
+              } catch { toast(t('configInvalid')); }
+            }}>{t('saveConfig')}</button>
+          </>
+        ) : ui.cloudUser ? (
+          <>
+            <p>
+              <span className={`inline-block w-[9px] h-[9px] rounded-full mr-1.5 ${ui.syncStatus === 'synced' ? 'bg-green-600' : ui.syncStatus === 'error' ? 'bg-[var(--danger)]' : ui.syncStatus === 'syncing' ? 'bg-amber-600' : 'bg-[var(--dim)]'}`} />
+              {t('loggedInAs', { email: ui.cloudUser.email || ui.cloudUser.uid })}
+            </p>
+            <p className="text-[var(--dim)] text-sm">{syncLabel()}</p>
+            <button type="button" className={`${C.btn} ${C.btnBlock}`} onClick={async () => {
+              try {
+                const snap = await getDoc(cloudDocRef(ui.cloudUser!.uid));
+                if (snap.exists()) {
+                  importCloudState(sanitizeState(snap.data()), (snap.data() as any).updatedAtMs);
+                  toast(t('cloudImported'));
+                } else toast(t('noCloudSave'));
+              } catch { toast(t('syncError')); }
+            }}>{t('importCloud')}</button>
+            <button type="button" className={`${C.btn} ${C.btnBlock}`}
+              onClick={() => pushToCloud(true)}>{t('uploadLocal')}</button>
+            <button type="button" className={`${C.btn} ${C.btnBlock}`}
+              onClick={() => signOut(getAuth()).catch(() => {})}>{t('logout')}</button>
+          </>
+        ) : (
+          <>
+            <p className="text-[var(--dim)] text-sm">{t('cloudLocal')}</p>
+            {authForm()}
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const sharedSection = () => (
+    <div className={C.card}>
+      <h2 className="text-base font-semibold mt-0 mb-2.5">👥 {t('sharedAccount')}</h2>
+      {!ui.cloudUser ? (
+        <p className="text-[var(--dim)] text-sm leading-relaxed">{t('shareNeedsLogin')}</p>
+      ) : ledgers.length ? ledgers.map(l => (
+        <div key={l.id} className={C.optionRow}>
+          <span>👥 {l.name} <span className="text-[var(--dim)] text-sm">· {t('members')} {(l.memberUids || []).length}</span></span>
+          <button type="button" className={C.linkBtn} onClick={() => {
+            ui.modal = { type: 'share', ledgerId: l.id };
+            loadInvites(l.id);
+            bump();
+          }}>{t('manageSharing')}</button>
+        </div>
+      )) : <p className="text-[var(--dim)] text-sm">{t('noSharedAccounts')}</p>}
+      <h3 className="text-sm font-semibold mt-3.5 mb-2">{t('joinWithCode')}</h3>
+      <div className="flex gap-2">
+        <input type="text" placeholder={t('joinCodePlaceholder')} autoComplete="off"
+          className="flex-1 min-w-0 border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base uppercase outline-none focus:border-[var(--accent)]"
+          value={ui.joinCode} onChange={e => { ui.joinCode = e.target.value; bump(); }} />
+        <button type="button" className={C.btnPrimary}
+          onClick={() => beginJoin(ui.joinCode)}>{t('join')}</button>
+      </div>
+    </div>
+  );
+
+  const settingsPage = () => (
+    <>
+      <div className="sticky top-0 z-20 flex items-center justify-between pt-[calc(10px+env(safe-area-inset-top))] pb-2.5 bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] backdrop-blur-[10px]">
+        <div className="flex items-center gap-2">
+          <button type="button" className={C.iconBtn} aria-label={t('back')}
+            onClick={() => { ui.page = 'main'; bump(); }}>‹</button>
+          <h1 className="text-xl font-bold m-0">{t('settings')}</h1>
+        </div>
+        <span className="text-xs text-[var(--dim)]">{syncLabel()}</span>
+      </div>
+      <div className={C.card}>
+        <h2 className="text-base font-semibold mt-0 mb-2.5">{t('language')}</h2>
+        {LANGUAGES.map(l => (
+          <button key={l.code} type="button" className={C.optionRow}
+            onClick={() => { state.settings.language = l.code; saveState(); }}>
+            <span>{l.name}</span>
+            <span className="text-[var(--accent)] font-extrabold min-w-[22px] text-center">
+              {state.settings.language === l.code ? '✓' : ''}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className={C.card}>
+        <h2 className="text-base font-semibold mt-0 mb-2.5">{t('currency')}</h2>
+        <p className="text-[var(--dim)] text-sm">
+          {t('mainCurrency')}：★ {CURRENCIES[state.settings.mainCurrency].label} · {t('enabledCurrencies')}
+        </p>
+        <input type="search" placeholder={t('searchCurrency')} autoComplete="off"
+          className="w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base outline-none focus:border-[var(--accent)]"
+          value={ui.currencySearch} onChange={e => { ui.currencySearch = e.target.value; bump(); }} />
+        <div>{currencyRows()}</div>
+      </div>
+      {cloudSection()}
+      {sharedSection()}
+      <div className={C.card}>
+        <h2 className="text-base font-semibold mt-0 mb-2.5">{t('exportData')}</h2>
+        <button type="button" className={`${C.btn} ${C.btnBlock}`}
+          onClick={() => download(`expense-backup-${todayHK()}.json`,
+            buildExportJSON(state, ledgers, allEntries()), 'application/json')}>
+          {t('exportJson')}
+        </button>
+        <button type="button" className={`${C.btn} ${C.btnBlock}`}
+          onClick={() => download(`expense-records-${todayHK()}.csv`,
+            buildExportCSV(allEntries(), accountDisplayName), 'text/csv;charset=utf-8')}>
+          {t('exportCsv')}
+        </button>
+      </div>
+      <div className={C.card}>
+        <h2 className="text-base font-semibold mt-0 mb-2.5">{t('importData')}</h2>
+        <label className={`${C.btn} ${C.btnBlock} text-center block`}>
+          {t('importFile')}
+          <input type="file" accept=".json,.csv,application/json,text/csv" className="hidden"
+            onChange={async e => {
+              const file = e.target.files && e.target.files[0];
+              e.target.value = '';
+              if (!file) return;
+              try {
+                const text = await file.text();
+                ui.importPreview = parseImportFile(text, file.name);
+                ui.importSettingsToo = false;
+                ui.modal = { type: 'import' };
+              } catch { toast(t('importInvalid')); }
+              bump();
+            }} />
+        </label>
+      </div>
+    </>
+  );
+
+  const onboarding = () => {
+    const step = ui.onboardingStep;
+    const bigOption = (selected: boolean) =>
+      `w-full flex justify-between items-center border-[1.5px] rounded-2xl px-4 py-3.5 my-2 text-base font-semibold text-left ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]' : 'border-[var(--border)] bg-[var(--surface)]'}`;
+    return (
+      <div className="fixed inset-0 z-[60] overflow-y-auto bg-[var(--bg)] px-5 pt-[calc(18px+env(safe-area-inset-top))] pb-[calc(24px+env(safe-area-inset-bottom))]">
+        <div className="max-w-md mx-auto">
+          <div className="flex gap-1.5 mt-3.5 mb-5">
+            {[0, 1, 2].map(i => (
+              <span key={i} className={`flex-1 h-[5px] rounded-full ${i <= step ? 'bg-[var(--accent)]' : 'bg-[var(--border)]'}`} />
+            ))}
+          </div>
+          {step === 0 && (
+            <>
+              <h1 className="text-2xl font-bold my-1.5">{t('obWelcome')}</h1>
+              <p className="text-[var(--dim)] text-sm leading-relaxed mb-4">
+                <strong>{t('obLangTitle')}</strong><br />{t('obLangLead')}
+              </p>
+              {LANGUAGES.map(l => (
+                <button key={l.code} type="button" className={bigOption(state.settings.language === l.code)}
+                  onClick={() => { state.settings.language = l.code; persistLocal(); bump(); }}>
+                  <span>{l.name}</span>
+                  <span>{state.settings.language === l.code ? '✓' : ''}</span>
+                </button>
+              ))}
+              <div className="flex gap-2.5 mt-5">
+                <button type="button" className={`${C.btnPrimary} flex-1 py-3.5`}
+                  onClick={() => { ui.onboardingStep = 1; bump(); }}>{t('next')}</button>
+              </div>
+            </>
+          )}
+          {step === 1 && (
+            <>
+              <h1 className="text-2xl font-bold my-1.5">{t('obCurrencyTitle')}</h1>
+              <p className="text-[var(--dim)] text-sm leading-relaxed mb-4">{t('obCurrencyLead')}</p>
+              <div className={`${C.card} !my-0`}>
+                <input type="search" placeholder={t('searchCurrency')} autoComplete="off"
+                  className="w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base outline-none focus:border-[var(--accent)]"
+                  value={ui.currencySearch} onChange={e => { ui.currencySearch = e.target.value; bump(); }} />
+                <div>{currencyRows()}</div>
+              </div>
+              <div className="flex gap-2.5 mt-5">
+                <button type="button" className={`${C.btn} flex-1 py-3.5`}
+                  onClick={() => { ui.onboardingStep = 0; bump(); }}>{t('back')}</button>
+                <button type="button" className={`${C.btnPrimary} flex-1 py-3.5`}
+                  onClick={() => { ui.onboardingStep = 2; bump(); }}>{t('next')}</button>
+              </div>
+            </>
+          )}
+          {step === 2 && (
+            <>
+              <h1 className="text-2xl font-bold my-1.5">{t('obCloudTitle')}</h1>
+              <p className="text-[var(--dim)] text-sm leading-relaxed mb-4">{t('obCloudLead')}</p>
+              {ui.pendingInvite && (
+                <div className="bg-[var(--warn-soft)] rounded-xl px-3.5 py-3 text-sm my-2.5">👥 {t('invitePending')}</div>
+              )}
+              {getFirebaseConfig() ? authForm()
+                : <div className="bg-[var(--warn-soft)] rounded-xl px-3.5 py-3 text-sm my-2.5">{t('cloudNotConfigured')}</div>}
+              <div className="flex gap-2.5 mt-5">
+                <button type="button" className={`${C.btn} flex-1 py-3.5`}
+                  onClick={() => { ui.onboardingStep = 1; bump(); }}>{t('back')}</button>
+                <button type="button" className={`${C.btnPrimary} flex-1 py-3.5`}
+                  onClick={() => {
+                    state.settings.onboarded = true;
+                    state.settings.cloudProvider = ui.cloudUser ? 'firebase' : 'local';
+                    persistLocal(); scheduleCloudSave(); bump();
+                    maybePromptPendingInvite();
+                  }}>{t('skipLocal')}</button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const modalView = () => {
+    const backdrop = (children: React.ReactNode, dismissable = true) => (
+      <div className="fixed inset-0 z-[70] bg-black/45 grid place-items-end sm:place-items-center p-3.5"
+        onClick={dismissable ? () => { ui.modal = null; bump(); } : undefined}>
+        <div className="w-full max-w-[480px] max-h-[86dvh] overflow-y-auto bg-[var(--surface)] rounded-[20px] p-5 shadow-[var(--shadow)]"
+          onClick={e => e.stopPropagation()}>
+          {children}
+        </div>
+      </div>
+    );
+    const actions = (children: React.ReactNode) => (
+      <div className="flex flex-col gap-2 mt-4 [&>button]:w-full [&>button]:py-3">{children}</div>
+    );
+    if (ui.conflict) {
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{t('conflictTitle')}</h2>
+          <p className="text-[var(--dim)] leading-relaxed">{t('conflictBody')}</p>
+          {actions(
+            <>
+              <button type="button" className={C.btnPrimary} onClick={() => resolveConflict('cloud')}>{t('useCloud')}</button>
+              <button type="button" className={C.btn} onClick={() => resolveConflict('merge')}>{t('mergeBoth')}</button>
+              <button type="button" className={C.btnDanger} onClick={() => resolveConflict('upload')}>{t('uploadOverwrite')}</button>
+            </>,
+          )}
+        </>, false);
+    }
+    const m = ui.modal;
+    if (!m) return null;
+    if (m.type === 'account-menu') {
+      if (isSharedKey(m.accountId)) {
+        const ledger = findLedger(ledgerIdFromKey(m.accountId));
+        if (!ledger) return null;
+        const isOwner = ui.cloudUser && ledger.ownerUid === ui.cloudUser.uid;
+        return backdrop(
+          <>
+            <h2 className="text-lg font-bold mt-0 mb-2.5">👥 {ledger.name}</h2>
+            <p className="text-[var(--dim)] text-sm">{t('sharedAccount')} · {t('members')} {(ledger.memberUids || []).length}</p>
+            {isOwner ? (
+              <form onSubmit={e => {
+                e.preventDefault();
+                const name = ((e.target as HTMLFormElement).querySelector('input') as HTMLInputElement).value.trim();
+                if (name) {
+                  const dup = allAccounts().find(a => a.id !== m.accountId &&
+                    a.name.toLowerCase() === name.toLowerCase());
+                  if (dup) { toast(t('accountExists')); return; }
+                  ledger.name = name;
+                  for (const en of ledger.entries) en.accountName = name;
+                  saveLedger(ledger);
+                }
+                ui.modal = null; bump();
+              }}>
+                <label className="text-sm text-[var(--dim)]">{t('renameAccount')}</label>
+                <input type="text" autoFocus defaultValue={ledger.name} autoComplete="off"
+                  ref={el => { el?.select(); }} className={C.input} />
+                {actions(<button type="submit" className={C.btnPrimary}>{t('save')}</button>)}
+              </form>
+            ) : <p className="text-[var(--dim)] text-sm">{t('renameOwnerOnly')}</p>}
+            {actions(
+              <>
+                <button type="button" className={C.btn} onClick={() => {
+                  ui.modal = { type: 'share', ledgerId: ledger.id };
+                  loadInvites(ledger.id); bump();
+                }}>{t('manageSharing')}</button>
+                {isOwner
+                  ? <button type="button" className={C.btnDanger} onClick={() => {
+                      ui.modal = {
+                        type: 'confirm', title: t('confirmDeleteShared'),
+                        confirmLabel: t('deleteAccount'),
+                        onConfirm: () => deleteShared(ledger.id),
+                      }; bump();
+                    }}>{t('deleteAccount')}</button>
+                  : <button type="button" className={C.btnDanger}
+                      onClick={() => leaveShared(ledger.id)}>{t('leaveAccount')}</button>}
+                <button type="button" className={C.btn}
+                  onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+              </>,
+            )}
+          </>);
+      }
+      const acc = state.accounts.find(a => a.id === m.accountId);
+      if (!acc) return null;
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{acc.name}</h2>
+          <form onSubmit={e => {
+            e.preventDefault();
+            const name = ((e.target as HTMLFormElement).querySelector('input') as HTMLInputElement).value.trim();
+            if (name) {
+              const dup = allAccounts().find(a => a.id !== acc.id &&
+                a.name.toLowerCase() === name.toLowerCase());
+              if (dup) { toast(t('accountExists')); return; }
+              acc.name = name;
+              for (const en of state.entries) if (en.accountId === acc.id) en.accountName = name;
+              persistLocal(); scheduleCloudSave();
+            }
+            ui.modal = null; bump();
+          }}>
+            <label className="text-sm text-[var(--dim)]">{t('renameAccount')}</label>
+            <input type="text" autoFocus defaultValue={acc.name} autoComplete="off"
+              ref={el => { el?.select(); }} className={C.input} />
+            {actions(
+              <>
+                <button type="submit" className={C.btnPrimary}>{t('save')}</button>
+                <button type="button" className={C.btn} onClick={() => {
+                  if (!ui.cloudUser) { toast(t('shareNeedsLogin')); ui.page = 'settings'; ui.modal = null; bump(); return; }
+                  ui.modal = {
+                    type: 'confirm', title: t('shareConfirmTitle', { account: acc.name }),
+                    body: t('shareConfirmBody'), confirmLabel: t('shareAccount'),
+                    onConfirm: () => convertAccountToShared(acc.id),
+                  };
+                  bump();
+                }}>👥 {t('shareAccount')}</button>
+                <button type="button" className={C.btnDanger} onClick={() => {
+                  ui.modal = {
+                    type: 'confirm', title: t('confirmDeleteAccount', { account: acc.name }),
+                    confirmLabel: t('deleteAccount'),
+                    onConfirm: () => {
+                      state.accounts = state.accounts.filter(a => a.id !== acc.id);
+                      if (ui.selectedAccountId === acc.id) ui.selectedAccountId = null;
+                      persistLocal(); scheduleCloudSave(); bump();
+                    },
+                  };
+                  bump();
+                }}>{t('deleteAccount')}</button>
+                <button type="button" className={C.btn}
+                  onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+              </>,
+            )}
+          </form>
+        </>);
+    }
+    if (m.type === 'share') {
+      const ledger = findLedger(m.ledgerId);
+      if (!ledger) return null;
+      const isOwner = ui.cloudUser && ledger.ownerUid === ui.cloudUser.uid;
+      const latest = ui.latestInvite && ui.latestInvite.ledgerId === ledger.id ? ui.latestInvite : null;
+      const inviteRows = ui.invites.filter((inv: any) => inv.ledgerId === ledger.id);
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">👥 {ledger.name}</h2>
+          <h3 className="text-sm font-semibold mt-3.5 mb-2">{t('members')}</h3>
+          {(ledger.memberUids || []).map(memberUid => {
+            const info = ledger.members[memberUid] || {};
+            const name = info.displayName || info.email || memberUid;
+            const isSelf = ui.cloudUser && memberUid === ui.cloudUser.uid;
+            return (
+              <div key={memberUid} className={C.optionRow}>
+                <span>{name}{isSelf ? ' (' + t('you') + ')' : ''}
+                  {memberUid === ledger.ownerUid &&
+                    <span className="text-[var(--dim)] text-sm"> · {t('owner')}</span>}
+                </span>
+                {isOwner && !isSelf && (
+                  <button type="button" className={C.linkBtn} onClick={() => {
+                    ui.modal = {
+                      type: 'confirm', title: t('confirmRemoveMember', { name }),
+                      confirmLabel: t('removeMember'),
+                      onConfirm: () => removeMember(ledger.id, memberUid),
+                    };
+                    bump();
+                  }}>{t('removeMember')}</button>
+                )}
+              </div>
+            );
+          })}
+          {isOwner && (
+            <>
+              <h3 className="text-sm font-semibold mt-3.5 mb-2">{t('inviteCode')}</h3>
+              <p className="text-[var(--dim)] text-sm leading-relaxed">{t('inviteValidNote')}</p>
+              {latest && (
+                <>
+                  <div className="text-[28px] font-bold tracking-[2px] text-center px-2 py-3.5 my-3 border-[1.5px] border-dashed border-[var(--border)] rounded-xl bg-[var(--surface-2)] select-all break-all">
+                    {latest.code}
+                  </div>
+                  {actions(
+                    <>
+                      <button type="button" className={C.btn}
+                        onClick={() => copyText(latest.code)}>{t('copyCode')}</button>
+                      <button type="button" className={C.btn}
+                        onClick={() => copyText(inviteLink(latest.code))}>{t('copyLink')}</button>
+                      <button type="button" className={C.btnPrimary} onClick={async () => {
+                        const text = t('shareInviteText', { account: ledger.name, code: latest.code, link: inviteLink(latest.code) });
+                        if (navigator.share) {
+                          try { await navigator.share({ text }); } catch { /* dismissed */ }
+                        } else copyText(text);
+                      }}>{t('shareInvite')}</button>
+                    </>,
+                  )}
+                </>
+              )}
+              <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`}
+                onClick={() => generateInvite(ledger.id)}>{t('generateInvite')}</button>
+              {inviteRows.length > 0 && (
+                <>
+                  <h3 className="text-sm font-semibold mt-3.5 mb-2">{t('outstandingInvites')}</h3>
+                  {inviteRows.map((inv: any) => (
+                    <div key={inv.code} className={C.optionRow}>
+                      <span><strong>{inv.code}</strong>
+                        <span className="text-[var(--dim)] text-sm"> · {t('expiresOn', { date: inv.expiresDate || '' })}</span>
+                      </span>
+                      <button type="button" className={C.linkBtn}
+                        onClick={() => revokeInvite(inv.code)}>{t('revoke')}</button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </>
+          )}
+          {actions(
+            <>
+              {!isOwner && (
+                <button type="button" className={C.btnDanger}
+                  onClick={() => leaveShared(ledger.id)}>{t('leaveAccount')}</button>
+              )}
+              <button type="button" className={C.btn}
+                onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+            </>,
+          )}
+        </>);
+    }
+    if (m.type === 'join') {
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">👥 {t('joinConfirmTitle')}</h2>
+          <p className="text-[var(--dim)] leading-relaxed">
+            {t('joinConfirmBody', { account: m.ledgerName || t('sharedAccount') })}
+          </p>
+          <div className="text-[28px] font-bold tracking-[2px] text-center px-2 py-3.5 my-3 border-[1.5px] border-dashed border-[var(--border)] rounded-xl bg-[var(--surface-2)] select-all break-all">
+            {m.code}
+          </div>
+          {actions(
+            <>
+              <button type="button" className={C.btnPrimary}
+                onClick={() => confirmJoin(m.code)}>{t('join')}</button>
+              <button type="button" className={C.btn} onClick={() => {
+                clearPendingInvite(); ui.modal = null; bump();
+              }}>{t('cancel')}</button>
+            </>,
+          )}
+        </>);
+    }
+    if (m.type === 'confirm') {
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{m.title}</h2>
+          {m.body && <p className="text-[var(--dim)] leading-relaxed">{m.body}</p>}
+          {actions(
+            <>
+              <button type="button" className={C.btnDanger} onClick={() => {
+                const fn = m.onConfirm;
+                ui.modal = null; bump();
+                if (fn) fn();
+              }}>{m.confirmLabel || t('delete')}</button>
+              <button type="button" className={C.btn}
+                onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+            </>,
+          )}
+        </>);
+    }
+    if (m.type === 'reassign') {
+      const located = locateEntry(m.entryId);
+      if (!located) return null;
+      const currentKey = located.ledger ? sharedKey(located.ledger.id) : located.entry.accountId;
+      const reassignTo = (targetKey: string | null) => {
+        const target = targetKey ? findAccount(targetKey) : null;
+        const sourceKey = located.ledger ? sharedKey(located.ledger.id) : located.entry.accountId;
+        if (sourceKey !== targetKey) {
+          const moved: Entry = { ...located.entry, updatedAt: new Date().toISOString() };
+          if (located.ledger) {
+            located.ledger.entries = located.ledger.entries.filter(e => e.id !== moved.id);
+            saveLedger(located.ledger);
+          } else {
+            state.entries = state.entries.filter(e => e.id !== moved.id);
+          }
+          if (target && target.shared) {
+            const ledger = findLedger(target.ledgerId!);
+            if (ledger) {
+              ledger.entries.push({ ...moved, accountId: ledger.id, accountName: ledger.name });
+              saveLedger(ledger);
+            }
+          } else {
+            state.entries.push({
+              ...moved,
+              accountId: target ? target.id : null,
+              accountName: target ? target.name : null,
+            });
+            persistLocal(); scheduleCloudSave();
+          }
+        }
+        ui.modal = null; bump();
+      };
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{t('chooseAccount')}</h2>
+          {allAccounts().map(a => (
+            <button key={a.id} type="button" className={C.optionRow}
+              onClick={() => reassignTo(a.id)}>
+              <span>{a.shared ? '👥 ' : ''}{a.name}</span>
+              <span className="text-[var(--accent)] font-extrabold min-w-[22px] text-center">
+                {currentKey === a.id ? '✓' : ''}
+              </span>
+            </button>
+          ))}
+          <button type="button" className={C.optionRow} onClick={() => reassignTo(null)}>
+            <span>{t('uncategorized')}</span>
+            <span className="text-[var(--accent)] font-extrabold min-w-[22px] text-center">
+              {!currentKey ? '✓' : ''}
+            </span>
+          </button>
+          {actions(
+            <button type="button" className={C.btn}
+              onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>,
+          )}
+        </>);
+    }
+    if (m.type === 'import') {
+      const p = ui.importPreview;
+      if (!p) return null;
+      const dates = p.data.entries.map(e => e.date).sort();
+      const range = dates.length
+        ? t('dateRange', { from: dates[0], to: dates[dates.length - 1] }) : t('noDateRange');
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{t('importPreview')}</h2>
+          <p>{t('importCounts', { accounts: p.data.accounts.length, entries: p.data.entries.length })}</p>
+          <p className="text-[var(--dim)] text-sm">{range}</p>
+          {p.hasSettings && (
+            <label className="flex items-center gap-2 text-sm my-2.5">
+              <input type="checkbox" checked={ui.importSettingsToo}
+                onChange={e => { ui.importSettingsToo = e.target.checked; bump(); }} />
+              {t('importSettingsToo')}
+            </label>
+          )}
+          {actions(
+            <>
+              <button type="button" className={C.btnPrimary}
+                onClick={() => doImport('merge')}>{t('merge')}</button>
+              <button type="button" className={C.btnDanger} onClick={() => {
+                ui.modal = {
+                  type: 'confirm', title: t('confirmReplace'), confirmLabel: t('replace'),
+                  onConfirm: () => doImport('replace'),
+                };
+                bump();
+              }}>{t('replace')}</button>
+              <button type="button" className={C.btn} onClick={() => {
+                ui.importPreview = null; ui.modal = null; bump();
+              }}>{t('cancel')}</button>
+            </>,
+          )}
+        </>);
+    }
+    return null;
+  };
+
+  return (
+    <div className="max-w-md mx-auto px-5 pb-[calc(92px+env(safe-area-inset-bottom))]">
+      {!state.settings.onboarded ? onboarding()
+        : ui.page === 'settings' ? settingsPage()
+        : ui.tab === 'today' ? todayPage()
+        : ui.tab === 'history' ? historyPage()
+        : entryPage()}
+      {modalView()}
+      <div role="status" aria-live="polite"
+        className={`fixed left-1/2 bottom-[calc(96px+env(safe-area-inset-bottom))] z-[100] pointer-events-none bg-[var(--text)] text-[var(--bg)] rounded-full px-4.5 py-2.5 font-semibold text-sm transition-all max-w-[90vw] text-center ${ui.toast ? 'opacity-100 -translate-x-1/2 translate-y-0' : 'opacity-0 -translate-x-1/2 translate-y-4'}`}>
+        {ui.toast}
+      </div>
+    </div>
+  );
+}
