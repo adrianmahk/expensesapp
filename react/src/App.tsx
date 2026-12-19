@@ -896,7 +896,7 @@ export default function App() {
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const dragHandlers = (kind: string) => ({
     onPointerDown: (e: React.PointerEvent) => {
-      if ((e.target as HTMLElement).closest('button')) return;
+      if (kind !== 'save' && (e.target as HTMLElement).closest('button')) return;
       dragRef.current = { kind, startX: e.clientX, startY: e.clientY, dragging: false };
     },
     onPointerMove: (e: React.PointerEvent) => {
