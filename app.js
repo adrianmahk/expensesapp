@@ -53,7 +53,7 @@ const I18N = {
     dayTotal: '全日總數', byAccount: '每個帳戶', noRecords: '冇紀錄',
     filters: '篩選', filterAccount: '帳戶', filterCurrency: '貨幣',
     searchDesc: '搜尋描述', clearFilter: '清除篩選',
-    summaryCount: '共 {n} 筆', addDesc: '＋ 加描述', delete: '刪除',
+    summaryCount: '共 {n} 筆', addDesc: '＋ 加描述', addCategory: '＋ 加分類', delete: '刪除',
     save: '儲存', chooseAccount: '揀帳戶', confirmDeleteEntry: '刪走呢筆紀錄？',
     language: '語言', currency: '貨幣', cloud: '雲端儲存',
     exportData: '匯出數據', importData: '匯入數據',
@@ -125,7 +125,7 @@ const I18N = {
     dayTotal: '全日總額', byAccount: '各帳戶', noRecords: '沒有紀錄',
     filters: '篩選', filterAccount: '帳戶', filterCurrency: '貨幣',
     searchDesc: '搜尋描述', clearFilter: '清除篩選',
-    summaryCount: '共 {n} 筆', addDesc: '＋ 新增描述', delete: '刪除',
+    summaryCount: '共 {n} 筆', addDesc: '＋ 新增描述', addCategory: '＋ 加入分類', delete: '刪除',
     save: '儲存', chooseAccount: '選擇帳戶', confirmDeleteEntry: '刪除這筆紀錄？',
     language: '語言', currency: '貨幣', cloud: '雲端儲存',
     exportData: '匯出數據', importData: '匯入數據',
@@ -197,7 +197,7 @@ const I18N = {
     dayTotal: 'Day total', byAccount: 'By account', noRecords: 'No records',
     filters: 'Filters', filterAccount: 'Account', filterCurrency: 'Currency',
     searchDesc: 'Search descriptions', clearFilter: 'Clear filters',
-    summaryCount: '{n} records', addDesc: '＋ Add description', delete: 'Delete',
+    summaryCount: '{n} records', addDesc: '＋ Add description', addCategory: '＋ Categorize', delete: 'Delete',
     save: 'Save', chooseAccount: 'Choose account', confirmDeleteEntry: 'Delete this record?',
     language: 'Language', currency: 'Currency', cloud: 'Cloud storage',
     exportData: 'Export data', importData: 'Import data',
@@ -269,7 +269,7 @@ const I18N = {
     dayTotal: '1日の合計', byAccount: '口座別', noRecords: '記録がありません',
     filters: 'フィルター', filterAccount: '口座', filterCurrency: '通貨',
     searchDesc: 'メモを検索', clearFilter: 'フィルターをクリア',
-    summaryCount: '{n} 件', addDesc: '＋ メモを追加', delete: '削除',
+    summaryCount: '{n} 件', addDesc: '＋ メモを追加', addCategory: '＋ 分類する', delete: '削除',
     save: '保存', chooseAccount: '口座を選択', confirmDeleteEntry: 'この記録を削除しますか？',
     language: '言語', currency: '通貨', cloud: 'クラウド保存',
     exportData: 'データをエクスポート', importData: 'データをインポート',
@@ -836,7 +836,7 @@ function entryRowHTML(e) {
   const editing = ui.editingEntryId === e.id;
   const desc = editing
     ? `<form class="desc-edit" data-desc-form="${e.id}">
-        <input type="text" value="${esc(e.description)}" autocomplete="off">
+        <input type="text" value="${esc(e.description)}" placeholder="${esc(t('descPlaceholder'))}" autocomplete="off">
         <button type="submit" class="btn primary">${esc(t('save'))}</button>
         <button type="button" class="btn" data-action="cancel-desc">${esc(t('cancel'))}</button>
       </form>`
@@ -846,12 +846,12 @@ function entryRowHTML(e) {
   return `<div class="entry-row">
     <div class="entry-main">${desc}
       <div class="entry-meta">
-        <button type="button" class="account-label" data-action="reassign" data-id="${e.id}">${esc(accountDisplayName(e))}</button>
+        <button type="button" class="account-label" data-action="reassign" data-id="${e.id}" title="${esc(t('chooseAccount'))}">${esc(e.accountId ? accountDisplayName(e) + ' ▾' : t('addCategory'))}</button>
         <span class="muted small">${esc(entryTimeText(e))}${e.sharedLedgerId && e.createdByName
           ? ' · 👥 ' + esc(t('recordedBy', { name: e.createdByName })) : ''}</span>
       </div>
     </div>
-    ${ui.editingAmountId === e.id
+    ${editing ? '' : ui.editingAmountId === e.id
       ? `<form class="amount-edit" data-amount-form="${e.id}">
           <span class="muted small">${esc(CURRENCIES[e.currency].label)}</span>
           <input type="text" inputmode="${CURRENCIES[e.currency].decimals ? 'decimal' : 'numeric'}"
@@ -861,7 +861,7 @@ function entryRowHTML(e) {
         </form>`
       : `<button type="button" class="entry-amount" data-action="edit-amount" data-id="${e.id}"
           title="${esc(t('editAmount'))}">${esc(formatMoney(e.amount, e.currency))}</button>`}
-    <button type="button" class="entry-delete" data-action="delete-entry" data-id="${e.id}" aria-label="${esc(t('delete'))}">🗑</button>
+    ${editing ? '' : `<button type="button" class="entry-delete" data-action="delete-entry" data-id="${e.id}" aria-label="${esc(t('delete'))}">🗑</button>`}
   </div>`;
 }
 function listAreaHTML(scopeEntries, grouped) {
