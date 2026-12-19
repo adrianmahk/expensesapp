@@ -681,12 +681,21 @@ function digitModel() {
 }
 function renderDigits() {
   const { digits, decimals } = digitModel();
+  // Match the Muse version: digit size steps down as the number grows,
+  // and long currency prefixes (e.g. JPY ¥) shrink everything a little.
+  const longPrefix = CURRENCIES[ui.selectedCurrency].label.length > 3;
+  const n = digits.length;
+  let size = n <= 4 ? 48 : n === 5 ? 46 : n === 6 ? 42 : n === 7 ? 38 : n === 8 ? 32 : 28;
+  if (longPrefix) size -= 4;
+  const colW = Math.max(21, Math.round(size * 0.75));
   let html = '';
   digits.forEach((d, i) => {
-    if (decimals > 0 && d.isDecimalStart) html += '<div class="decimal-point">.</div>';
+    if (decimals > 0 && d.isDecimalStart) {
+      html += `<div class="decimal-point" style="font-size:${size}px">.</div>`;
+    }
     html += `<div class="digit-col">
       <button type="button" class="digit-arrow" data-action="digit-up" data-place="${d.place}" aria-label="▲">▲</button>
-      <div class="digit${d.leading ? ' leading' : ''}">${d.digit}</div>
+      <div class="digit${d.leading ? ' leading' : ''}" style="font-size:${size}px;width:${colW}px">${d.digit}</div>
       <button type="button" class="digit-arrow" data-action="digit-down" data-place="${d.place}" aria-label="▼">▼</button>
     </div>`;
   });
@@ -752,7 +761,7 @@ function entryHTML() {
   <div class="rate-line">${esc(rateLineText())}</div>
   <div class="amount-wrap">
     <div class="amount-display" id="amountDisplay" data-drag-source="amount">
-      <div class="amount-currency">${esc(CURRENCIES[ui.selectedCurrency].label)}</div>
+      <div class="amount-currency"${CURRENCIES[ui.selectedCurrency].label.length > 3 ? ' style="font-size:22px"' : ''}>${esc(CURRENCIES[ui.selectedCurrency].label)}</div>
       <div class="row" id="amountDigits" style="align-items:flex-start">${renderDigits()}</div>
     </div>
     <div class="clear-slot">

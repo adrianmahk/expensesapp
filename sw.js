@@ -1,7 +1,7 @@
 // 記帳 PWA service worker — cache-first app shell.
 // 更新 app 時記得改 CACHE_NAME 嘅版本號（例如 v2、v3），
 // 用戶下次開 app 就會攞到新版。
-const CACHE_NAME = 'expense-pwa-v4';
+const CACHE_NAME = 'expense-pwa-v5';
 const APP_SHELL = [
   './',
   './index.html',
