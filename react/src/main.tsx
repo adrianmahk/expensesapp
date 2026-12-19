@@ -18,8 +18,17 @@ if ('serviceWorker' in navigator) {
     location.reload();
   });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js')
-      .then(reg => { reg.update().catch(() => {}); })
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+      .then(reg => {
+        const check = () => { reg.update().catch(() => {}); };
+        check();
+        // iOS installed PWAs resume without a fresh load, so also check
+        // whenever the app comes back to the foreground.
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') check();
+        });
+        window.addEventListener('focus', check);
+      })
       .catch(err => console.warn('SW registration failed', err));
   });
 }

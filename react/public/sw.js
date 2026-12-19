@@ -1,5 +1,5 @@
 // 記帳 PWA service worker — network-first app shell, cache fallback offline.
-const CACHE_NAME = 'expense-react-v1';
+const CACHE_NAME = 'expense-react-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,7 +23,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   event.respondWith(
-    fetch(request).then((response) => {
+    fetch(request, request.mode === 'navigate' ? { cache: 'no-store' } : undefined).then((response) => {
       if (response && response.ok) {
         const copy = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));

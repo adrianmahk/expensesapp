@@ -1627,6 +1627,21 @@ export default function App() {
       {cloudSection()}
       {sharedSection()}
       <div className={C.card}>
+        <h2 className="text-base font-semibold mt-0 mb-2.5">{state.settings.language === 'en' ? 'App update' : state.settings.language === 'ja' ? 'アプリ更新' : '應用程式更新'}</h2>
+        <button type="button" className={`${C.btn} ${C.btnBlock}`}
+          onClick={async () => {
+            try {
+              const reg = await navigator.serviceWorker?.getRegistration();
+              await reg?.update();
+              const keys = await caches.keys();
+              await Promise.all(keys.map(k => caches.delete(k)));
+            } catch { /* reload anyway */ }
+            location.reload();
+          }}>
+          {state.settings.language === 'en' ? 'Check for updates' : state.settings.language === 'ja' ? '更新を確認' : '檢查更新'}
+        </button>
+      </div>
+      <div className={C.card}>
         <h2 className="text-base font-semibold mt-0 mb-2.5">{t('exportData')}</h2>
         <button type="button" className={`${C.btn} ${C.btnBlock}`}
           onClick={() => download(`expense-backup-${todayHK()}.json`,
