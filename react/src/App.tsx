@@ -38,7 +38,7 @@ const C = {
 
 interface Ui {
   tab: string; page: string; selectedCurrency: string; selectedAccountId: string | null;
-  amountMinor: number; description: string; addAccountOpen: boolean; selectedDate: string;
+  amountMinor: number; amountText: string | null; description: string; addAccountOpen: boolean; selectedDate: string;
   filters: { accounts: Set<string>; currencies: Set<string>; query: string };
   editingEntryId: string | null; editingAmountId: string | null;
   modal: any; onboardingStep: number; currencySearch: string;
@@ -64,7 +64,7 @@ export default function App() {
   const uiRef = useRef<Ui>({
     tab: 'entry', page: 'main',
     selectedCurrency: stateRef.current.settings.mainCurrency,
-    selectedAccountId: null, amountMinor: 0, description: '',
+    selectedAccountId: null, amountMinor: 0, amountText: null, description: '',
     addAccountOpen: false, selectedDate: todayHK(),
     filters: { accounts: new Set(), currencies: new Set(), query: '' },
     editingEntryId: null, editingAmountId: null, modal: null, onboardingStep: 0,
@@ -192,9 +192,10 @@ export default function App() {
     return { digits, decimals };
   };
   const digitStep = (place: number, dir: number) => {
-    const digit = Math.floor(ui.amountMinor / place) % 10;
-    const next = (digit + dir + 10) % 10; // wrap 9↔0, no carry
-    ui.amountMinor = Math.max(0, ui.amountMinor + (next - digit) * place);
+    // Arrow moves the total by that place value, with carry/borrow
+    // (e.g. $10.00 minus the cent place becomes $9.99).
+    ui.amountMinor = Math.max(0, ui.amountMinor + dir * place);
+    ui.amountText = null;
     bump();
   };
   const selectCurrency = (code: string) => {
@@ -1048,10 +1049,23 @@ export default function App() {
               inputMode={decimals === 0 ? 'numeric' : 'decimal'}
               autoComplete="off" aria-label={t('amount')}
               className="absolute inset-0 w-full h-full opacity-0 z-[2] border-0 outline-none bg-transparent text-transparent caret-transparent text-base touch-none appearance-none"
-              value={ui.amountMinor === 0 ? '' : String(amountMajor())}
-              onFocus={e => e.target.select()}
+              value={ui.amountText ?? (ui.amountMinor === 0 ? '' : String(amountMajor()))}
+              onFocus={e => {
+                ui.amountText = ui.amountMinor === 0 ? '' : String(amountMajor());
+                bump();
+                requestAnimationFrame(() => e.target.select());
+              }}
+              onBlur={() => { ui.amountText = null; bump(); }}
               onChange={e => {
-                const value = parseFloat(e.target.value);
+                // Keep the raw text while typing so "10." and "10.5"
+                // survive re-renders; only the parsed value drives digits.
+                let raw = e.target.value.replace(/,/g, '.').replace(/[^0-9.]/g, '');
+                const dot = raw.indexOf('.');
+                if (dot >= 0) {
+                  raw = raw.slice(0, dot + 1) + raw.slice(dot + 1).replace(/\./g, '').slice(0, decimals);
+                }
+                ui.amountText = raw;
+                const value = parseFloat(raw);
                 setAmountMajor(isFinite(value) ? value : 0);
                 bump();
               }} />
@@ -1059,7 +1073,7 @@ export default function App() {
           <div className="w-9 shrink-0 grid place-items-center">
             <button type="button" aria-label={t('clearAmount')}
               className={`w-9 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[17px] leading-none ${ui.amountMinor > 0 ? 'visible' : 'invisible'}`}
-              onClick={() => { ui.amountMinor = 0; bump(); }}>×</button>
+              onClick={() => { ui.amountMinor = 0; ui.amountText = null; bump(); }}>×</button>
           </div>
           <div role="slider" aria-label={t('sliderHint')}
             className="shrink-0 w-12 h-32 rounded-full border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-between py-2.5 text-[28px] font-light text-[var(--dim)] touch-none select-none active:bg-[var(--accent)] active:text-[var(--on-accent)]"
