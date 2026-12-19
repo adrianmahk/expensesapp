@@ -1,7 +1,6 @@
-// 記帳 PWA service worker — cache-first app shell.
-// 更新 app 時記得改 CACHE_NAME 嘅版本號（例如 v2、v3），
-// 用戶下次開 app 就會攞到新版。
-const CACHE_NAME = 'expense-pwa-v5';
+// 記帳 PWA service worker — network-first app shell, cache fallback offline.
+// 更新 app 時改 CACHE_NAME 版本號；有網絡時永遠拎最新版，唔會卡舊 cache。
+const CACHE_NAME = 'expense-pwa-v6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -35,20 +34,17 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  // 只 cache 自己網站嘅檔案；Firebase / 匯率 API 一律行網絡。
+  // 只處理自己網站嘅檔案；Firebase / 匯率 API 一律行網絡。
   if (url.origin !== self.location.origin) return;
 
+  // Network-first：有網絡用最新版並更新 cache，離線先用 cache。
   event.respondWith(
-    caches.match(request, { ignoreSearch: true }).then((cached) => {
-      const network = fetch(request).then((response) => {
-        if (response && response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      }).catch(() => cached);
-      // Cache-first：有 cache 即刻用，同時背景更新。
-      return cached || network;
-    })
+    fetch(request).then((response) => {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+      }
+      return response;
+    }).catch(() => caches.match(request, { ignoreSearch: true }))
   );
 });

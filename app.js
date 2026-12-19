@@ -42,12 +42,12 @@ const DEFAULT_ENABLED = ['HKD', 'JPY', 'NTD', 'CNY', 'USD', 'GBP'];
 const I18N = {
   yue: {
     appName: '記帳', tabEntry: '記帳', tabToday: '今日', tabHistory: '歷史',
-    settings: '設定', back: '返回', descPlaceholder: '描述（可留空）',
+    settings: '設定', back: '返回', descPlaceholder: '描述（例如：午餐）',
     saveTo: '記低佢去「{account}」', saveUncat: '記低佢（未分類）',
     accounts: '帳戶', addAccount: '＋ 新增帳戶', accountName: '帳戶名',
     add: '加', cancel: '取消', uncategorized: '未分類',
-    sliderHint: '長按上下滑', clearAmount: '清除金額',
-    rateUpdated: '匯率更新：{date}', enterAmount: '入咗金額先', amount: '金額', editAmount: '改銀碼',
+    sliderHint: '打字・逐位箭頭・揀下面帳戶，或拖金額去帳戶', clearAmount: '清除金額',
+    rateUpdated: '匯率 {date}更新', enterAmount: '入咗金額先', amount: '金額', editAmount: '改銀碼',
     saved: '記低咗', accountExists: '已經有呢個帳戶',
     prevDay: '‹ 前一日', nextDay: '後一日 ›', backToday: '返今日',
     dayTotal: '全日總數', byAccount: '每個帳戶', noRecords: '冇紀錄',
@@ -114,12 +114,12 @@ const I18N = {
   },
   zh: {
     appName: '記帳', tabEntry: '記帳', tabToday: '今日', tabHistory: '歷史',
-    settings: '設定', back: '返回', descPlaceholder: '描述（可留空）',
+    settings: '設定', back: '返回', descPlaceholder: '描述（例如：午餐）',
     saveTo: '記錄到「{account}」', saveUncat: '記錄（未分類）',
     accounts: '帳戶', addAccount: '＋ 新增帳戶', accountName: '帳戶名稱',
     add: '新增', cancel: '取消', uncategorized: '未分類',
-    sliderHint: '長按上下滑動', clearAmount: '清除金額',
-    rateUpdated: '匯率更新：{date}', enterAmount: '請先輸入金額', amount: '金額', editAmount: '修改金額',
+    sliderHint: '打字・逐位箭頭・選擇下方帳戶，或把金額拖到帳戶', clearAmount: '清除金額',
+    rateUpdated: '匯率 {date}更新', enterAmount: '請先輸入金額', amount: '金額', editAmount: '修改金額',
     saved: '已記錄', accountExists: '此帳戶已存在',
     prevDay: '‹ 前一天', nextDay: '後一天 ›', backToday: '回到今天',
     dayTotal: '全日總額', byAccount: '各帳戶', noRecords: '沒有紀錄',
@@ -186,12 +186,12 @@ const I18N = {
   },
   en: {
     appName: 'Expenses', tabEntry: 'Add', tabToday: 'Today', tabHistory: 'History',
-    settings: 'Settings', back: 'Back', descPlaceholder: 'Description (optional)',
+    settings: 'Settings', back: 'Back', descPlaceholder: 'Description (e.g. lunch)',
     saveTo: 'Save to “{account}”', saveUncat: 'Save (uncategorized)',
     accounts: 'Accounts', addAccount: '＋ New account', accountName: 'Account name',
     add: 'Add', cancel: 'Cancel', uncategorized: 'Uncategorized',
-    sliderHint: 'Press and slide', clearAmount: 'Clear amount',
-    rateUpdated: 'Rates updated: {date}', enterAmount: 'Enter an amount first', amount: 'Amount', editAmount: 'Edit amount',
+    sliderHint: 'Type, use digit arrows, pick an account below, or drag the amount onto one', clearAmount: 'Clear amount',
+    rateUpdated: 'Rates updated {date}', enterAmount: 'Enter an amount first', amount: 'Amount', editAmount: 'Edit amount',
     saved: 'Saved', accountExists: 'That account already exists',
     prevDay: '‹ Prev day', nextDay: 'Next day ›', backToday: 'Back to today',
     dayTotal: 'Day total', byAccount: 'By account', noRecords: 'No records',
@@ -258,12 +258,12 @@ const I18N = {
   },
   ja: {
     appName: '家計簿', tabEntry: '記録', tabToday: '今日', tabHistory: '履歴',
-    settings: '設定', back: '戻る', descPlaceholder: 'メモ（任意）',
+    settings: '設定', back: '戻る', descPlaceholder: 'メモ（例：ランチ）',
     saveTo: '「{account}」に記録', saveUncat: '記録（未分類）',
     accounts: '口座', addAccount: '＋ 口座を追加', accountName: '口座名',
     add: '追加', cancel: 'キャンセル', uncategorized: '未分類',
-    sliderHint: '長押ししてスライド', clearAmount: '金額をクリア',
-    rateUpdated: 'レート更新：{date}', enterAmount: '金額を入力してください', amount: '金額', editAmount: '金額を編集',
+    sliderHint: '入力・桁ごとの矢印・下の口座を選ぶ、または金額をドラッグ', clearAmount: '金額をクリア',
+    rateUpdated: 'レート {date}更新', enterAmount: '金額を入力してください', amount: '金額', editAmount: '金額を編集',
     saved: '記録しました', accountExists: 'その口座は既にあります',
     prevDay: '‹ 前日', nextDay: '翌日 ›', backToday: '今日に戻る',
     dayTotal: '1日の合計', byAccount: '口座別', noRecords: '記録がありません',
@@ -634,7 +634,7 @@ async function refreshRatesIfNeeded() {
 }
 function rateLineText() {
   const sel = ui.selectedCurrency, main = state.settings.mainCurrency;
-  const datePart = state.fx && state.fx.date ? t('rateUpdated', { date: state.fx.date }) : '';
+  const datePart = state.fx && state.fx.date ? t('rateUpdated', { date: state.fx.date.slice(5).replace('-', '/').replace(/^0/, '').replace('/0', '/') }) : '';
   if (sel === main) return datePart;
   const perMain = convertAmount(1, main, sel);
   let ratePart;
@@ -669,11 +669,11 @@ function digitModel() {
   for (let i = 0; i < all.length; i++) {
     const d = Number(all[i]);
     const isInt = i < intPart.length;
-    if (isInt && d !== 0) seenNonZero = true;
+    if (d !== 0) seenNonZero = true;
     digits.push({
       digit: d,
       place: Math.pow(10, totalDigits - 1 - i),
-      leading: isInt && !seenNonZero,
+      leading: !seenNonZero,
       isDecimalStart: i === intPart.length
     });
   }
@@ -694,9 +694,9 @@ function renderDigits() {
       html += `<div class="decimal-point" style="font-size:${size}px">.</div>`;
     }
     html += `<div class="digit-col">
-      <button type="button" class="digit-arrow" data-action="digit-up" data-place="${d.place}" aria-label="▲">▲</button>
+      <button type="button" class="digit-arrow" data-action="digit-up" data-place="${d.place}" aria-label="▲">⌃</button>
       <div class="digit${d.leading ? ' leading' : ''}" style="font-size:${size}px;width:${colW}px">${d.digit}</div>
-      <button type="button" class="digit-arrow" data-action="digit-down" data-place="${d.place}" aria-label="▼">▼</button>
+      <button type="button" class="digit-arrow" data-action="digit-down" data-place="${d.place}" aria-label="▼">⌄</button>
     </div>`;
   });
   return html;
@@ -722,17 +722,15 @@ function syncLabel() {
 }
 function topbarHTML(title) {
   return `<div class="topbar">
-    <div class="row"><h1>${esc(title)}</h1><span class="sync">${esc(syncLabel())}</span></div>
     <button type="button" class="icon-btn" data-action="open-settings" aria-label="${esc(t('settings'))}">⚙</button>
   </div>`;
 }
 function tabbarHTML() {
   const tabs = [
-    ['entry', '✎', t('tabEntry')], ['today', '☀', t('tabToday')], ['history', '☰', t('tabHistory')]
+    ['entry', t('tabEntry')], ['today', t('tabToday')], ['history', t('tabHistory')]
   ];
-  return `<nav class="tabbar"><div class="tabbar-inner">${tabs.map(([key, icon, label]) =>
-    `<button type="button" class="tab-btn${ui.tab === key ? ' selected' : ''}" data-action="tab" data-tab="${key}">
-      <span class="tab-icon">${icon}</span><span>${esc(label)}</span></button>`).join('')}
+  return `<nav class="tabbar"><div class="tabbar-inner">${tabs.map(([key, label]) =>
+    `<button type="button" class="tab-btn${ui.tab === key ? ' selected' : ''}" data-action="tab" data-tab="${key}">${esc(label)}</button>`).join('')}
   </div></nav>`;
 }
 
@@ -740,7 +738,7 @@ function entryHTML() {
   const enabled = state.settings.enabledCurrencies;
   const pills = enabled.map(code =>
     `<button type="button" class="pill${ui.selectedCurrency === code ? ' selected' : ''}"
-      data-action="select-currency" data-code="${code}">${code === state.settings.mainCurrency ? '★ ' : ''}${esc(CURRENCIES[code].label)}</button>`
+      data-action="select-currency" data-code="${code}">${code === state.settings.mainCurrency ? '★ ' : ''}${esc(code)}</button>`
   ).join('');
   const today = todayHK();
   const entriesAll = allEntries();
@@ -769,7 +767,7 @@ function entryHTML() {
         data-action="clear-amount" aria-label="${esc(t('clearAmount'))}">×</button>
     </div>
     <div class="slider-pill" id="sliderPill" role="slider" aria-label="${esc(t('sliderHint'))}">
-      <span>▲</span><span>▼</span>
+      <span>⌃</span><span>⌄</span>
     </div>
     <input id="amountInput" class="hidden-amount-input" type="text"
       inputmode="${CURRENCIES[ui.selectedCurrency].decimals === 0 ? 'numeric' : 'decimal'}"
@@ -824,6 +822,15 @@ function applyFilters(entries) {
     return true;
   });
 }
+function entryTimeText(e) {
+  if (!e.createdAt) return e.date;
+  const d = new Date(e.createdAt);
+  if (isNaN(d)) return e.date;
+  const time = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Hong_Kong', hour: '2-digit', minute: '2-digit', hour12: false
+  }).format(d);
+  return `${e.date} ${time}`;
+}
 function entryRowHTML(e) {
   const editing = ui.editingEntryId === e.id;
   const desc = editing
@@ -839,7 +846,7 @@ function entryRowHTML(e) {
     <div class="entry-main">${desc}
       <div class="entry-meta">
         <button type="button" class="account-label" data-action="reassign" data-id="${e.id}">${esc(accountDisplayName(e))}</button>
-        <span class="muted small">${esc(e.date)}${e.sharedLedgerId && e.createdByName
+        <span class="muted small">${esc(entryTimeText(e))}${e.sharedLedgerId && e.createdByName
           ? ' · 👥 ' + esc(t('recordedBy', { name: e.createdByName })) : ''}</span>
       </div>
     </div>
@@ -942,6 +949,7 @@ function todayHTML() {
 }
 function historyHTML() {
   return `${topbarHTML(t('tabHistory'))}
+  <h1 class="page-title">${esc(t('tabHistory'))}</h1>
   ${filtersHTML()}
   <div id="listArea">${listAreaHTML(allEntries(), true)}</div>
   ${tabbarHTML()}`;
@@ -2572,8 +2580,17 @@ maybePromptPendingInvite();
 refreshRatesIfNeeded();
 initFirebase();
 if ('serviceWorker' in navigator) {
+  // New version taking over -> reload once so the user sees it immediately.
+  let swReloaded = false;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swReloaded || !hadController) return;
+    swReloaded = true;
+    location.reload();
+  });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').then(reg => {
+      reg.update().catch(() => {});
       reg.addEventListener('updatefound', () => {
         const worker = reg.installing;
         if (worker) worker.addEventListener('statechange', () => {
