@@ -47,6 +47,7 @@
   }
 }
 
+@layer base {
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; }
 body {
@@ -59,3 +60,4 @@ button { cursor: pointer; }
 button:disabled { opacity: .35; cursor: default; }
 .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 .pt-safe { padding-top: env(safe-area-inset-top); }
+}

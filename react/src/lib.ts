@@ -156,7 +156,7 @@ export function currencyName(code: string, lang: string): string {
 export function formatMoney(amount: number, code: string): string {
   const meta = CURRENCIES[code];
   const num = new Intl.NumberFormat('en-US', {
-    minimumFractionDigits: meta.decimals,
+    minimumFractionDigits: Number.isInteger(amount) ? 0 : meta.decimals,
     maximumFractionDigits: meta.decimals,
   }).format(amount);
   return /[A-Za-z]$/.test(meta.label) ? `${meta.label} ${num}` : `${meta.label}${num}`;

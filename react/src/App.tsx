@@ -971,7 +971,7 @@ export default function App() {
   const topbar = () => (
     <div className="sticky top-0 z-20 flex items-center justify-end pt-[calc(10px+env(safe-area-inset-top))] pb-2.5 bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] backdrop-blur-[10px]">
       <button type="button" className={C.iconBtn} aria-label={t('settings')}
-        onClick={() => { ui.page = 'settings'; bump(); }}>⚙</button>
+        onClick={() => { ui.page = 'settings'; bump(); }}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg></button>
     </div>
   );
   const tabbar = () => (
@@ -1009,8 +1009,8 @@ export default function App() {
           {state.settings.enabledCurrencies.map(code => (
             <button key={code} type="button"
               className={ui.selectedCurrency === code
-                ? 'border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-4 py-2 font-semibold text-base'
-                : 'border border-[var(--border)] bg-[var(--surface)] rounded-full px-4 py-2 font-semibold text-base text-[var(--dim)]'}
+                ? 'border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-3 py-1.5 font-semibold text-sm'
+                : 'border border-[var(--border)] bg-[var(--surface)] rounded-full px-3 py-1.5 font-semibold text-sm text-[var(--dim)]'}
               onClick={() => selectCurrency(code)}>
               {code === state.settings.mainCurrency ? '★ ' : ''}{code}
             </button>
@@ -1029,17 +1029,17 @@ export default function App() {
               {digits.map((d, i) => (
                 <span key={i} className="contents">
                   {decimals > 0 && d.isDecimalStart && (
-                    <div className="font-bold leading-[1.08] pt-9" style={{ fontSize: size }}>.</div>
+                    <div className={`font-bold leading-[1.08] pt-9 ${ui.amountMinor === 0 ? 'text-[var(--dim)] opacity-50' : ''}`} style={{ fontSize: size }}>.</div>
                   )}
                   <div className="flex flex-col items-center">
                     <button type="button" aria-label="▲"
                       className="relative z-[3] border-0 bg-transparent text-[var(--dim)] text-2xl font-light leading-none h-9 px-1.5 rounded-lg active:bg-[var(--accent-soft)]"
-                      onClick={() => digitStep(d.place, 1)}>⌃</button>
+                      onClick={() => digitStep(d.place, 1)}><svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
                     <div className={`font-bold leading-[1.08] text-center ${d.leading ? 'text-[var(--dim)] opacity-50' : ''}`}
                       style={{ fontSize: size, width: colW }}>{d.digit}</div>
                     <button type="button" aria-label="▼"
                       className="relative z-[3] border-0 bg-transparent text-[var(--dim)] text-2xl font-light leading-none h-9 px-1.5 rounded-lg active:bg-[var(--accent-soft)]"
-                      onClick={() => digitStep(d.place, -1)}>⌄</button>
+                      onClick={() => digitStep(d.place, -1)}><svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
                   </div>
                 </span>
               ))}
@@ -1065,17 +1065,16 @@ export default function App() {
             className="shrink-0 w-12 h-32 rounded-full border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-between py-2.5 text-[28px] font-light text-[var(--dim)] touch-none select-none active:bg-[var(--accent)] active:text-[var(--on-accent)]"
             onPointerDown={onSliderDown} onPointerMove={onSliderMove}
             onPointerUp={onSliderUp} onPointerCancel={onSliderUp}>
-            <span>⌃</span><span>⌄</span>
+            <svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg><svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </div>
         </div>
-        <div className="text-center text-[var(--accent)] font-bold min-h-5 text-sm">{ui.deltaText}</div>
-        <div className="text-center text-[var(--dim)] text-sm min-h-10">{t('sliderHint')}</div>
+        <div className={`text-center text-sm mt-1 min-h-10 ${ui.deltaText ? 'text-[var(--accent)] font-bold' : 'text-[var(--dim)]'}`}>{ui.deltaText || t('sliderHint')}</div>
         <input type="text" placeholder={t('descPlaceholder')} autoComplete="off"
-          className="w-full border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3.5 text-lg text-left outline-none focus:border-[var(--accent)]"
+          className="w-full mt-4 border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base text-left outline-none focus:border-[var(--accent)]"
           value={ui.description}
           onChange={e => { ui.description = e.target.value; bump(); }} />
         <button type="button"
-          className="w-full mt-3 border-0 rounded-2xl bg-[var(--accent)] text-[var(--on-accent)] text-lg font-semibold p-4 touch-none select-none"
+          className="w-full mt-3 border-0 rounded-2xl bg-[var(--accent)] text-[var(--on-accent)] text-base font-semibold py-4 touch-none select-none"
           {...dragHandlers('save')}
           onClick={() => {
             if (Date.now() < ui.suppressClickUntil) return;
@@ -1084,7 +1083,7 @@ export default function App() {
           {saveLabel}
         </button>
 
-        <div className="text-base font-semibold text-[var(--dim)] mt-5 mb-2">{t('accounts')}</div>
+        <div className="flex items-baseline justify-between mt-5 mb-2"><span className="text-base font-semibold">{t('accounts')}</span><span className="text-xs text-[var(--dim)]">{state.settings.language === 'en' ? 'Long-press to rename / delete' : state.settings.language === 'ja' ? '長押しで名前変更・削除' : '長按改名／刪除'}</span></div>
         <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
           {allAccounts().map(acc => {
             const todays = entriesAll.filter(e => e.accountId === acc.id && e.date === today);
