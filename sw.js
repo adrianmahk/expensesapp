@@ -1,6 +1,6 @@
 // 記帳 PWA service worker — network-first app shell, cache fallback offline.
 // 更新 app 時改 CACHE_NAME 版本號；有網絡時永遠拎最新版，唔會卡舊 cache。
-const CACHE_NAME = 'expense-pwa-v8';
+const CACHE_NAME = 'expense-pwa-v9';
 const APP_SHELL = [
   './',
   './index.html',

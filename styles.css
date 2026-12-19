@@ -157,11 +157,11 @@ button:disabled { opacity: .45; cursor: default; }
 .account-tile.selected .today { color: rgba(255,255,255,.75); }
 .account-tile.drop-target { border-color: var(--accent); background: var(--accent); color: #fff; transform: scale(1.05); box-shadow: var(--shadow); }
 .account-tile.add { border-style: dashed; color: var(--muted); font-weight: 600; }
-.add-account-form { display: flex; gap: 8px; margin-top: 10px; }
-.add-account-form .btn { padding: 10px 16px; flex: 0 0 auto; }
-.add-account-form input {
-  flex: 1; border: 1px solid var(--border); background: var(--surface);
-  border-radius: 12px; padding: 11px 12px; font-size: 16px; min-width: 0;
+.add-account-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.add-account-form .btn { padding: 12px 16px; flex: 1 1 0; }
+.add-account-form input[type="text"] {
+  flex: 1 1 100%; width: 100%; border: 1px solid var(--accent); background: var(--surface);
+  border-radius: 16px; padding: 14px 16px; font-size: 18px; min-width: 0; color: inherit; outline: none;
 }
 .drag-ghost {
   position: fixed; z-index: 90; pointer-events: none;
@@ -192,8 +192,9 @@ button:disabled { opacity: .45; cursor: default; }
 .day-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; }
 .day-nav .day-title { font-weight: 700; font-size: 20px; text-align: center; }
 .nav-btn {
-  border: 1px solid var(--border); background: var(--surface); border-radius: 999px;
-  padding: 8px 13px; font-weight: 650;
+  border: 1px solid var(--border); background: var(--surface); border-radius: 50%;
+  width: 44px; height: 44px; padding: 0; font-size: 26px; line-height: 1;
+  display: grid; place-items: center; color: var(--muted); flex: 0 0 auto;
 }
 .date-pick { border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 7px 9px; }
 .totals { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }

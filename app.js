@@ -930,9 +930,9 @@ function todayHTML() {
   ).join('');
   return `${topbarHTML(t('tabToday'))}
   <div class="day-nav">
-    <button type="button" class="nav-btn" data-action="day-prev">${esc(t('prevDay'))}</button>
+    <button type="button" class="nav-btn" data-action="day-prev" aria-label="${esc(t('prevDay'))}">‹</button>
     <div class="day-title">${esc(day === todayHK() ? t('today') + ' · ' : '')}${esc(formatDate(day, true))}</div>
-    <button type="button" class="nav-btn" data-action="day-next">${esc(t('nextDay'))}</button>
+    <button type="button" class="nav-btn" data-action="day-next" aria-label="${esc(t('nextDay'))}">›</button>
   </div>
   <div class="row between">
     <input type="date" class="date-pick" id="datePick" value="${day}">
