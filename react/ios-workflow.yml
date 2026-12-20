@@ -14,6 +14,11 @@ name: Build iOS app
 on:
   workflow_dispatch:
 
+# Needed to publish the IPA as a Release asset (direct download link,
+# no Actions artifact zip layer — artifact downloads kept truncating).
+permissions:
+  contents: write
+
 jobs:
   build-unsigned:
     runs-on: macos-15
@@ -58,6 +63,22 @@ jobs:
           name: expenses-unsigned-ipa
           path: react/ios/App/build/expenses-unsigned.ipa
           if-no-files-found: error
+          # IPA is already a zip; don't compress it again.
+          compression-level: 0
+      - name: Publish IPA to ios-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          IPA="ios/App/build/expenses-unsigned.ipa"
+          ls -lh "$IPA"
+          if ! gh release view ios-latest >/dev/null 2>&1; then
+            gh release create ios-latest \
+              --title "iOS unsigned IPA (SideStore)" \
+              --notes "Latest unsigned IPA for SideStore. Updated by the Build iOS app workflow."
+          fi
+          gh release upload ios-latest "$IPA" --clobber
+          echo "Download: https://github.com/${GH_REPO}/releases/download/ios-latest/expenses-unsigned.ipa"
 
   # --- Signed TestFlight build (enable after Apple Developer enrolment) ---
   # Required repo secrets (Settings -> Secrets and variables -> Actions):

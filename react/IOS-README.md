@@ -41,9 +41,12 @@ Refresh token 等於長期登入憑證：持有者可以換 ID token，以你身
    - `react/ios-workflow.yml` → 新增 `.github/workflows/ios.yml`
 2. 貼完 pages workflow 後 push 一次（或手動 run），確認
    `https://adrianmahk.github.io/expensesapp/ota/latest.json` 開得到
-3. 去 Actions 手動 run 一次 **Build iOS app**，下載 artifact
-   `expenses-unsigned-ipa`，入面係 `expenses-unsigned.ipa`
-   （zip root 係 `Payload/App.app/Info.plist`，SideStore 認呢個格式；
+3. 去 Actions 手動 run 一次 **Build iOS app**。Build 完之後 IPA 會
+   發布去固定 Release，直接下載（唔經 artifact zip，之前 artifact
+   下載成日截斷損壞）：
+   `https://github.com/adrianmahk/expensesapp/releases/download/ios-latest/expenses-unsigned.ipa`
+   （Actions artifact `expenses-unsigned-ipa` 仍然保留做後備；
+   IPA zip root 係 `Payload/App.app/Info.plist`，SideStore 認呢個格式；
    直接俾 .app 會出 "Archive missing valid Payload/*.app/Info.plist"）
 4. **用 SideStore 裝**：將 .ipa 傳去 iPhone，SideStore → My Apps → ＋
    揀個 .ipa，佢會用你免費 Apple ID 重新簽名安裝。
