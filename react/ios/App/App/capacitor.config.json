@@ -1,0 +1,32 @@
+{
+	"appId": "hk.adrianma.expenses",
+	"appName": "記帳",
+	"webDir": "dist",
+	"experimental": {
+		"ios": {
+			"spm": {
+				"swiftToolsVersion": "6.1",
+				"packageTraits": {
+					"@capacitor-firebase/authentication": [
+						"Google"
+					]
+				}
+			}
+		}
+	},
+	"plugins": {
+		"CapacitorUpdater": {
+			"autoUpdate": "off"
+		},
+		"FirebaseAuthentication": {
+			"skipNativeAuth": true,
+			"providers": [
+				"google.com"
+			]
+		}
+	},
+	"packageClassList": [
+		"FirebaseAuthenticationPlugin",
+		"CapacitorUpdaterPlugin"
+	]
+}

@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef } from 'react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup,
+  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithCredential,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, signOut, User,
 } from 'firebase/auth';
 import {
@@ -10,7 +10,7 @@ import {
   arrayUnion, arrayRemove, deleteField, enableIndexedDbPersistence, Firestore,
 } from 'firebase/firestore';
 import { FIREBASE_CONFIG } from './firebaseConfig';
-import { clearShortcutAuth, isNative, storeShortcutAuth } from './native';
+import { clearShortcutAuth, isNative, nativeGoogleSignIn, nativeGoogleSignOut, storeShortcutAuth } from './native';
 import {
   CURRENCIES, CURRENCY_CODES, I18N, LANGUAGES, AccountView, AppState, Entry,
   ImportPreview, Ledger, LS_CONFIG, LS_META, LS_PENDING_INVITE, LS_STATE,
@@ -722,8 +722,27 @@ export default function App() {
   const googleLogin = async () => {
     ui.loginIntent = true;
     if (!initFirebase()) return;
-    try { await signInWithPopup(getAuth(), new GoogleAuthProvider()); }
-    catch (err) { authError(err); }
+    try {
+      if (isNative()) {
+        // WKWebView blocks the web popup; use the native Google sheet and
+        // sign the tokens into the Firebase JS SDK (same uid as web).
+        const { idToken, accessToken } = await nativeGoogleSignIn();
+        await signInWithCredential(getAuth(), GoogleAuthProvider.credential(idToken, accessToken ?? undefined));
+      } else {
+        await signInWithPopup(getAuth(), new GoogleAuthProvider());
+      }
+    } catch (err: any) {
+      const msg = String(err?.message || err?.code || '');
+      if (/clientID|GoogleService|PLACEHOLDER/i.test(msg)) {
+        toast(state.settings.language === 'en'
+          ? 'Google sign-in is not configured yet (missing GoogleService-Info.plist). Use email sign-in for now.'
+          : state.settings.language === 'ja'
+          ? 'Google ログインは未設定です（GoogleService-Info.plist が必要）。メールでログインしてください。'
+          : 'Google 登入未設定完成（缺 GoogleService-Info.plist），暫時用電郵登入。');
+      } else if (!/cancel/i.test(msg)) {
+        authError(err);
+      }
+    }
   };
   const emailAuth = async (register: boolean) => {
     ui.loginIntent = true;
@@ -1730,14 +1749,11 @@ export default function App() {
 
   const authForm = () => (
     <>
-      {/* Google sign-in popup is blocked inside WKWebView; native app uses
-          email/password for now (same account/data either way). */}
-      {!isNative() && (<>
-        <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`} onClick={googleLogin}>
-          {t('googleLogin')}
-        </button>
-        <p className="text-[var(--dim)] text-sm">{t('popupHint')}</p>
-      </>)}
+      {/* Native uses the GoogleSignIn SDK sheet; web uses the popup. */}
+      <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`} onClick={googleLogin}>
+        {t('googleLogin')}
+      </button>
+      {!isNative() && <p className="text-[var(--dim)] text-sm">{t('popupHint')}</p>}
       <input type="email" placeholder={t('email')} autoComplete="email" className={C.input}
         value={ui.authEmail} onChange={e => { ui.authEmail = e.target.value; bump(); }} />
       <input type="password" placeholder={t('password')} autoComplete="current-password" className={C.input}
@@ -1825,7 +1841,7 @@ export default function App() {
             <button type="button" className={`${C.btn} ${C.btnBlock}`}
               onClick={() => pushToCloud(true)}>{t('uploadLocal')}</button>
             <button type="button" className={`${C.btn} ${C.btnBlock}`}
-              onClick={() => signOut(getAuth()).catch(() => {})}>{t('logout')}</button>
+              onClick={() => { nativeGoogleSignOut(); signOut(getAuth()).catch(() => {}); }}>{t('logout')}</button>
           </>
         ) : (
           <>

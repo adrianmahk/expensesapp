@@ -107,3 +107,30 @@ export function clearShortcutAuth(): void {
   ShortcutAuth.clearAuth().catch(err =>
     console.warn('ShortcutAuth clearAuth failed', err));
 }
+
+/* ---------- Native Google sign-in ---------- */
+
+/**
+ * Opens the native Google sign-in sheet (GoogleSignIn SDK via
+ * @capacitor-firebase/authentication, skipNativeAuth) and returns the
+ * tokens. The caller signs into the Firebase JS SDK with
+ * GoogleAuthProvider.credential(idToken, accessToken), so the resulting
+ * user/uid is exactly the same as web Google login.
+ * Throws with a descriptive message if GoogleService-Info.plist in the
+ * app bundle is still the placeholder (no real CLIENT_ID).
+ */
+export async function nativeGoogleSignIn(): Promise<{ idToken: string; accessToken: string | null }> {
+  const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+  const result = await FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true });
+  const idToken = result.credential?.idToken;
+  if (!idToken) throw new Error('Google sign-in returned no idToken');
+  return { idToken, accessToken: result.credential?.accessToken ?? null };
+}
+
+/** Clears the native Google session so the account picker shows next time. */
+export function nativeGoogleSignOut(): void {
+  if (!isNative()) return;
+  import('@capacitor-firebase/authentication')
+    .then(({ FirebaseAuthentication }) => FirebaseAuthentication.signOut())
+    .catch(() => { /* best effort */ });
+}

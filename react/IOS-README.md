@@ -17,8 +17,9 @@
   - OTA：開 app／返前景時 fetch `ota/latest.json`，有新版就下載
     （sha256 checksum 由 Capgo 插件驗證）並 stage，下次開 app 生效
   - Service worker 喺 native 唔註冊（PWA 先用，唔同 OTA 打交）
-  - Google 登入掣喺 native 隱藏（WKWebView popup 俾 Google 擋）；
-    用電郵/密碼登入，同一帳戶同一份數據
+  - Google 登入用原生 sheet（@capacitor-firebase/authentication，
+    skipNativeAuth：原生攞 token，Firebase JS SDK signInWithCredential，
+    uid 同 web Google 登入完全一樣）；電郵/密碼照用
 - `ios/App/App/AddExpenseIntent.swift` — 「記一筆支出」App Intent：
   捷徑/Siri 背景寫入 Firestore `users/{uid}/entries/{uuid}`，唔開 app。
   參數：金額（必填）、描述、帳戶名（對得返帳戶 tile 就入嗰格，
@@ -53,7 +54,7 @@ Refresh token 等於長期登入憑證：持有者可以換 ID token，以你身
    - 免費簽名 **7 日到期**，到期前喺 SideStore refresh（要同一 Wi-Fi
      連住部電腦/用 VPN 方式），唔 refresh 就開唔到，要重裝
    - 免費 Apple ID 同時最多 3 個 sideload app、7 日內最多整 10 個 App ID
-   - 裝好開 app，用電郵/密碼登入（Google 掣喺 native 隱藏）；
+   - 裝好開 app，用 Google 或者電郵/密碼登入（同一帳戶同一數據）；
      登入後「記一筆支出」應該出現喺「捷徑」app 搜尋到，
      Siri 講「用記帳記一筆支出」都得
 5. 想唔使 7 日 refresh、長期用：加入 Apple Developer Program（US$99/年），
@@ -76,5 +77,19 @@ Refresh token 等於長期登入憑證：持有者可以換 ID token，以你身
   WKWebView 入面嘅登入同同步，全部要等簽名 build 裝到手機先驗證到
 - App icon 由現有 512px PWA icon 放大到 1024，正式上架前最好換張
   原生解像度嘅
-- Google 原生登入未做（要用原生插件 + Google Cloud iOS client），
-  而家 native 版靠電郵/密碼登入
+- Google 原生登入已接（插件 v9 + Google trait + 真
+  GoogleService-Info.plist，bundle id hk.adrianma.expenses 已核對；
+  URL scheme 由 workflow 每次 build 自動由 plist 抽 REVERSED_CLIENT_ID
+  注入 Info.plist），但未喺真機試過登入流程
+
+## Google 登入設定（已完成，留底）
+
+- Firebase Console 已加 iOS app（bundle id `hk.adrianma.expenses`），
+  `GoogleService-Info.plist` 已放喺 `ios/App/App/` 並入 repo
+  （同 web config 一樣唔係秘密）
+- `capacitor.config.ts`：FirebaseAuthentication `skipNativeAuth: true`、
+  providers `["google.com"]`；SPM package trait `Google` 連入
+  GoogleSignIn SDK（swift-tools 6.1）
+- Info.plist 已有 REVERSED_CLIENT_ID URL scheme + GIDClientID；
+  workflow 每次 build 會再由 plist 自動同步，換 plist 唔使改其他嘢
+- Firebase JS SDK 由 v10 升到 v13（插件 v9 peer 要求），web build 已驗證
