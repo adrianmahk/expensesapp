@@ -93,3 +93,7 @@ Refresh token 等於長期登入憑證：持有者可以換 ID token，以你身
 - Info.plist 已有 REVERSED_CLIENT_ID URL scheme + GIDClientID；
   workflow 每次 build 會再由 plist 自動同步，換 plist 唔使改其他嘢
 - Firebase JS SDK 由 v10 升到 v13（插件 v9 peer 要求），web build 已驗證
+- 注意 Xcode 版本：firebase-ios-sdk 13.3 要求 Xcode 26.2+（Swift 6.2），
+  macos-15 runner 預設 Xcode 16.4 會喺 SwiftPM resolve 階段失敗
+  （xcodebuild exit 74）；workflow 已加一步 `xcode-select` 揀
+  Xcode 26.3，唔好刪
