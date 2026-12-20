@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef } from 'react';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithCredential,
+  getAuth, initializeAuth, indexedDBLocalPersistence, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithCredential,
   signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, signOut, User,
 } from 'firebase/auth';
 import {
@@ -669,7 +669,19 @@ export default function App() {
     if (fbRef.current.ready) return true;
     try {
       const app = getApps().length ? getApp() : initializeApp(config);
-      const auth = getAuth(app);
+      // Native WKWebView (capacitor://localhost): default getAuth() loads
+      // the authDomain iframe for popup/redirect handling, which can hang
+      // forever and stall signInWithCredential. initializeAuth with
+      // IndexedDB persistence skips the iframe (per @capacitor-firebase/
+      // authentication docs for skipNativeAuth). Web keeps getAuth().
+      let auth;
+      try {
+        auth = isNative()
+          ? initializeAuth(app, { persistence: indexedDBLocalPersistence })
+          : getAuth(app);
+      } catch {
+        auth = getAuth(app); // already initialized (HMR / re-init)
+      }
       const db = getFirestore(app);
       enableIndexedDbPersistence(db).catch(() => { /* multi-tab etc. */ });
       fbRef.current.db = db;
@@ -728,13 +740,18 @@ export default function App() {
         // sign the tokens into the Firebase JS SDK (same uid as web).
         const { idToken, accessToken } = await nativeGoogleSignIn();
         recordGoogleStage('signing into Firebase');
-        await signInWithCredential(getAuth(), GoogleAuthProvider.credential(idToken, accessToken ?? undefined));
-        recordGoogleStage('signed in');
+        const cred = await Promise.race([
+          signInWithCredential(getAuth(), GoogleAuthProvider.credential(idToken, accessToken ?? undefined)),
+          new Promise<never>((_, reject) => setTimeout(
+            () => reject(new Error('Firebase sign-in timed out (30s)')), 30_000)),
+        ]);
+        recordGoogleStage(`signed in uid=${cred.user.uid.slice(0, 6)}… currentUser=${getAuth().currentUser ? 'yes' : 'no'}`);
         bump();
       } else {
         await signInWithPopup(getAuth(), new GoogleAuthProvider());
       }
     } catch (err: any) {
+      if (isNative()) recordGoogleStage(`error: ${err?.code || ''} ${err?.message || err}`.trim());
       const msg = String(err?.message || err?.code || '');
       if (/clientID|GoogleService|PLACEHOLDER/i.test(msg)) {
         toast(state.settings.language === 'en'
