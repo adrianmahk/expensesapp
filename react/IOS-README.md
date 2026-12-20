@@ -41,9 +41,19 @@ Refresh token 等於長期登入憑證：持有者可以換 ID token，以你身
    - `react/ios-workflow.yml` → 新增 `.github/workflows/ios.yml`
 2. 貼完 pages workflow 後 push 一次（或手動 run），確認
    `https://adrianmahk.github.io/expensesapp/ota/latest.json` 開得到
-3. 去 Actions 手動 run 一次 **Build iOS app**：預設係未簽名驗證 build，
-   證明 Xcode project + Swift Intent compile 到，**裝唔到落手機**
-4. 想裝落手機長期用：加入 Apple Developer Program（US$99/年），
+3. 去 Actions 手動 run 一次 **Build iOS app**，下載 artifact
+   `expenses-unsigned-ipa`，入面係 `expenses-unsigned.ipa`
+   （zip root 係 `Payload/App.app/Info.plist`，SideStore 認呢個格式；
+   直接俾 .app 會出 "Archive missing valid Payload/*.app/Info.plist"）
+4. **用 SideStore 裝**：將 .ipa 傳去 iPhone，SideStore → My Apps → ＋
+   揀個 .ipa，佢會用你免費 Apple ID 重新簽名安裝。
+   - 免費簽名 **7 日到期**，到期前喺 SideStore refresh（要同一 Wi-Fi
+     連住部電腦/用 VPN 方式），唔 refresh 就開唔到，要重裝
+   - 免費 Apple ID 同時最多 3 個 sideload app、7 日內最多整 10 個 App ID
+   - 裝好開 app，用電郵/密碼登入（Google 掣喺 native 隱藏）；
+     登入後「記一筆支出」應該出現喺「捷徑」app 搜尋到，
+     Siri 講「用記帳記一筆支出」都得
+5. 想唔使 7 日 refresh、長期用：加入 Apple Developer Program（US$99/年），
    之後：
    - 喺 developer.apple.com 註冊 App ID `hk.adrianma.expenses`
    - 整 Distribution certificate 同 App Store provisioning profile
