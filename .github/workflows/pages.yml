@@ -1,3 +1,10 @@
+# Replace .github/workflows/pages.yml with this file's contents.
+# Builds the React app in react/, deploys react/dist to GitHub Pages (PWA),
+# and also publishes a Capgo OTA bundle for the iOS app under /ota/:
+#   ota/latest.json            {version, url, checksum}
+#   ota/bundle-<version>.zip   dist contents, index.html at zip root
+# Version is 1.0.<run number>, injected into the build as __APP_VERSION__
+# so the native app can tell whether latest.json is newer than itself.
 name: Deploy PWA to GitHub Pages
 
 on:
@@ -20,6 +27,8 @@ jobs:
     defaults:
       run:
         working-directory: react
+    env:
+      APP_VERSION: 1.0.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,6 +39,15 @@ jobs:
       - run: npm ci
       - run: python3 make_icons.py
       - run: npm run build
+      - name: Package Capgo OTA bundle
+        run: |
+          mkdir -p dist/ota
+          (cd dist && zip -qr "ota/bundle-${APP_VERSION}.zip" . -x 'ota/*')
+          CHECKSUM=$(sha256sum "dist/ota/bundle-${APP_VERSION}.zip" | cut -d' ' -f1)
+          cat > dist/ota/latest.json <<JSON
+          {"version":"${APP_VERSION}","url":"https://adrianmahk.github.io/expensesapp/ota/bundle-${APP_VERSION}.zip","checksum":"${CHECKSUM}"}
+          JSON
+          cat dist/ota/latest.json
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
