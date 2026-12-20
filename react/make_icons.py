@@ -85,6 +85,32 @@ def main():
         write_png(os.path.join(icons, name), size, render(size, maskable))
         print("wrote", name)
 
+    # iOS app icon + splash (repo is text-only; generated in CI too).
+    assets = os.path.join(root, "ios", "App", "App", "Assets.xcassets")
+    if os.path.isdir(assets):
+        icon_dir = os.path.join(assets, "AppIcon.appiconset")
+        os.makedirs(icon_dir, exist_ok=True)
+        write_png(os.path.join(icon_dir, "AppIcon-512@2x.png"),
+                  1024, render(1024, maskable=True))
+        print("wrote AppIcon-512@2x.png")
+        splash_dir = os.path.join(assets, "Splash.imageset")
+        os.makedirs(splash_dir, exist_ok=True)
+        size, icon_size = 2732, 640
+        px = bytearray(bytes(CREAM) * (size * size))
+        icon = render(icon_size)
+        off = (size - icon_size) // 2
+        for j in range(icon_size):
+            for i in range(icon_size):
+                src = (j * icon_size + i) * 4
+                if icon[src + 3] == 0:
+                    continue
+                dst = ((j + off) * size + (i + off)) * 4
+                px[dst:dst + 4] = icon[src:src + 4]
+        for name in ("splash-2732x2732.png", "splash-2732x2732-1.png",
+                     "splash-2732x2732-2.png"):
+            write_png(os.path.join(splash_dir, name), size, px)
+            print("wrote", name)
+
 
 if __name__ == "__main__":
     main()

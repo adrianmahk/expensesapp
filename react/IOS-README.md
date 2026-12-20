@@ -1,0 +1,67 @@
+# iOS app（Capacitor + Capgo OTA）
+
+同一個 repo、一份 React source，三條出路：
+
+| 渠道 | 點出 | 幾時行 |
+|---|---|---|
+| PWA | `pages.yml` Action → GitHub Pages | 每次 push 自動 |
+| iOS OTA 更新 | 同一個 Action 順手 zip bundle 放 `/ota/`，app 開啟自己拎 | 每次 push 自動 |
+| iOS app 本體 | `ios.yml` Action（macOS runner）build | 手動觸發，改原生 code 先需要 |
+
+## 結構
+
+- `capacitor.config.ts` — appId `hk.adrianma.expenses`（要同 Apple Developer
+  註冊嘅 App ID 一致，改咗等於新 app，簽名前決定好）、Capgo manual mode
+- `ios/` — Capacitor iOS project（SPM，唔使 CocoaPods），最低 iOS 16
+- `src/native.ts` — native 專用邏輯，web/PWA 全部 no-op：
+  - OTA：開 app／返前景時 fetch `ota/latest.json`，有新版就下載
+    （sha256 checksum 由 Capgo 插件驗證）並 stage，下次開 app 生效
+  - Service worker 喺 native 唔註冊（PWA 先用，唔同 OTA 打交）
+  - Google 登入掣喺 native 隱藏（WKWebView popup 俾 Google 擋）；
+    用電郵/密碼登入，同一帳戶同一份數據
+- `ios/App/App/AddExpenseIntent.swift` — 「記一筆支出」App Intent：
+  捷徑/Siri 背景寫入 Firestore `users/{uid}/entries/{uuid}`，唔開 app。
+  參數：金額（必填）、描述、帳戶名（對得返帳戶 tile 就入嗰格，
+  對唔到就留名未分類）、貨幣（預設 HKD）
+- `ios/App/App/ShortcutAuthPlugin.swift` — web 層登入（已驗證）後將
+  Firebase refresh token 存入 iOS Keychain 俾 Intent 用；登出即清
+
+## 安全注意
+
+Refresh token 等於長期登入憑證：持有者可以換 ID token，以你身份讀寫
+你自己嘅 Firestore 數據（受 security rules 限制，入唔到其他人嘅）。
+佢只存喺部機嘅 Keychain（this-device-only、解鎖後先用到），唔上傳、
+唔入 repo。登出 app 即刻清除；想即時作廢就去 Firebase Console
+停用/刪除嗰個用戶，或者改密碼後重新登入。
+
+## Adrian 要做嘅步驟
+
+1. **貼兩個 workflow**（Muse 冇權限 push `.github/workflows/`）：
+   - `react/pages-workflow.yml` → 取代 `.github/workflows/pages.yml`
+   - `react/ios-workflow.yml` → 新增 `.github/workflows/ios.yml`
+2. 貼完 pages workflow 後 push 一次（或手動 run），確認
+   `https://adrianmahk.github.io/expensesapp/ota/latest.json` 開得到
+3. 去 Actions 手動 run 一次 **Build iOS app**：預設係未簽名驗證 build，
+   證明 Xcode project + Swift Intent compile 到，**裝唔到落手機**
+4. 想裝落手機長期用：加入 Apple Developer Program（US$99/年），
+   之後：
+   - 喺 developer.apple.com 註冊 App ID `hk.adrianma.expenses`
+   - 整 Distribution certificate 同 App Store provisioning profile
+     （profile 名要係 `hk.adrianma.expenses AppStore`，或者改 workflow）
+   - 喺 App Store Connect 整 app record + API key（.p8）
+   - 將以下 secrets 加入 repo（Settings → Secrets and variables → Actions）：
+     `APPLE_TEAM_ID`、`IOS_CERTIFICATE_P12_BASE64`、
+     `IOS_CERTIFICATE_PASSWORD`、`IOS_PROVISIONING_PROFILE_BASE64`、
+     `APP_STORE_CONNECT_KEY_ID`、`APP_STORE_CONNECT_ISSUER_ID`、
+     `APP_STORE_CONNECT_KEY_P8_BASE64`
+   - 取消 `ios-workflow.yml` 入面 testflight job 嘅註解再貼上 GitHub，
+     run 完去 TestFlight 裝
+
+## 未驗證（老實講）
+
+- 未喺真機行過：OTA 下載/切換、App Intent 背景寫入、Keychain 讀寫、
+  WKWebView 入面嘅登入同同步，全部要等簽名 build 裝到手機先驗證到
+- App icon 由現有 512px PWA icon 放大到 1024，正式上架前最好換張
+  原生解像度嘅
+- Google 原生登入未做（要用原生插件 + Google Cloud iOS client），
+  而家 native 版靠電郵/密碼登入

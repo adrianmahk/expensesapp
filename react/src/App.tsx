@@ -10,6 +10,7 @@ import {
   arrayUnion, arrayRemove, deleteField, enableIndexedDbPersistence, Firestore,
 } from 'firebase/firestore';
 import { FIREBASE_CONFIG } from './firebaseConfig';
+import { clearShortcutAuth, isNative, storeShortcutAuth } from './native';
 import {
   CURRENCIES, CURRENCY_CODES, I18N, LANGUAGES, AccountView, AppState, Entry,
   ImportPreview, Ledger, LS_CONFIG, LS_META, LS_PENDING_INVITE, LS_STATE,
@@ -682,11 +683,20 @@ export default function App() {
           ui.syncStatus = 'local';
           bump();
         } else if (user) {
+          // Native only: hand the refresh token to the Keychain so the
+          // 「記一筆支出」 Shortcut intent can write entries in background.
+          const cfg = getFirebaseConfig();
+          if (cfg) storeShortcutAuth({
+            uid: user.uid, refreshToken: user.refreshToken,
+            apiKey: cfg.apiKey, projectId: cfg.projectId,
+            displayName: user.displayName || user.email || undefined,
+          });
           stateRef.current.settings.cloudProvider = 'firebase';
           persistLocal();
           subscribeLedgers(user.uid);
           handleCloudLogin(user.uid);
         } else {
+          clearShortcutAuth();
           if (fbRef.current.unsub) { fbRef.current.unsub(); fbRef.current.unsub = null; }
           if (fbRef.current.entriesUnsub) { fbRef.current.entriesUnsub(); fbRef.current.entriesUnsub = null; }
           if (fbRef.current.ledgerUnsub) { fbRef.current.ledgerUnsub(); fbRef.current.ledgerUnsub = null; }
@@ -1720,10 +1730,14 @@ export default function App() {
 
   const authForm = () => (
     <>
-      <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`} onClick={googleLogin}>
-        {t('googleLogin')}
-      </button>
-      <p className="text-[var(--dim)] text-sm">{t('popupHint')}</p>
+      {/* Google sign-in popup is blocked inside WKWebView; native app uses
+          email/password for now (same account/data either way). */}
+      {!isNative() && (<>
+        <button type="button" className={`${C.btnPrimary} ${C.btnBlock}`} onClick={googleLogin}>
+          {t('googleLogin')}
+        </button>
+        <p className="text-[var(--dim)] text-sm">{t('popupHint')}</p>
+      </>)}
       <input type="email" placeholder={t('email')} autoComplete="email" className={C.input}
         value={ui.authEmail} onChange={e => { ui.authEmail = e.target.value; bump(); }} />
       <input type="password" placeholder={t('password')} autoComplete="current-password" className={C.input}

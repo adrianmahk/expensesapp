@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
+import { initNative, isNative } from './native';
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode><App /></React.StrictMode>,
@@ -9,7 +10,11 @@ createRoot(document.getElementById('root')!).render(
 
 // Service worker: network-first shell, auto-reload once when a new
 // version takes over (same behaviour as the vanilla PWA).
-if ('serviceWorker' in navigator) {
+initNative();
+
+// Service worker is PWA-only: in the native app, Capgo OTA handles updates
+// and a service worker would fight it for control of the bundle.
+if (!isNative() && 'serviceWorker' in navigator) {
   let reloaded = false;
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {

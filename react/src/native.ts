@@ -1,0 +1,109 @@
+// Native (Capacitor iOS) integration. Everything here is a no-op on the
+// web/PWA build: Capacitor.isNativePlatform() is false in a browser, and
+// the Capgo updater is only loaded dynamically on native.
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+export const isNative = (): boolean => Capacitor.isNativePlatform();
+
+declare const __APP_VERSION__: string;
+export const APP_VERSION: string =
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+
+const OTA_LATEST_URL = 'https://adrianmahk.github.io/expensesapp/ota/latest.json';
+
+/** Numeric dotted-version compare: returns >0 if a is newer than b. */
+function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map(n => parseInt(n, 10) || 0);
+  const pb = b.split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+let otaChecking = false;
+
+/**
+ * Manual Capgo OTA: fetch ota/latest.json from GitHub Pages, and if it
+ * names a newer bundle, download it (sha256 checksum verified by the
+ * plugin) and stage it with next() so it applies on the next app start.
+ * Failures are silent — the current bundle keeps running.
+ */
+async function checkForOtaUpdate(): Promise<void> {
+  if (!isNative() || otaChecking) return;
+  otaChecking = true;
+  try {
+    const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
+    const current = await CapacitorUpdater.current().catch(() => null);
+    const currentVersion = current?.bundle?.version || APP_VERSION;
+    const res = await fetch(OTA_LATEST_URL, { cache: 'no-store' });
+    if (!res.ok) return;
+    const latest = await res.json();
+    if (!latest?.version || !latest?.url || !latest?.checksum) return;
+    if (compareVersions(String(latest.version), currentVersion) <= 0) return;
+    const bundle = await CapacitorUpdater.download({
+      url: String(latest.url),
+      version: String(latest.version),
+      checksum: String(latest.checksum),
+    });
+    await CapacitorUpdater.next({ id: bundle.id });
+  } catch (err) {
+    console.warn('OTA update check failed', err);
+  } finally {
+    otaChecking = false;
+  }
+}
+
+/**
+ * Call once after the app has rendered. Confirms the current bundle works
+ * (prevents Capgo rollback), then checks for an OTA update now and each
+ * time the app returns to the foreground.
+ */
+export function initNative(): void {
+  if (!isNative()) return;
+  document.documentElement.classList.add('native-app');
+  import('@capgo/capacitor-updater')
+    .then(({ CapacitorUpdater }) => CapacitorUpdater.notifyAppReady())
+    .catch(err => console.warn('notifyAppReady failed', err));
+  void checkForOtaUpdate();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void checkForOtaUpdate();
+  });
+}
+
+/* ---------- Shortcut (App Intent) auth bridge ---------- */
+
+// Implemented in Swift (ios/App/App/ShortcutAuthPlugin.swift): stores the
+// Firebase refresh token in the iOS Keychain so the 「記一筆支出」 App
+// Intent can write to Firestore in the background without opening the app.
+interface ShortcutAuthPlugin {
+  setAuth(options: {
+    uid: string;
+    refreshToken: string;
+    apiKey: string;
+    projectId: string;
+    displayName?: string;
+  }): Promise<void>;
+  clearAuth(): Promise<void>;
+}
+
+const ShortcutAuth = registerPlugin<ShortcutAuthPlugin>('ShortcutAuth');
+
+export function storeShortcutAuth(auth: {
+  uid: string;
+  refreshToken: string;
+  apiKey: string;
+  projectId: string;
+  displayName?: string;
+}): void {
+  if (!isNative() || !auth.refreshToken) return;
+  ShortcutAuth.setAuth(auth).catch(err =>
+    console.warn('ShortcutAuth setAuth failed', err));
+}
+
+export function clearShortcutAuth(): void {
+  if (!isNative()) return;
+  ShortcutAuth.clearAuth().catch(err =>
+    console.warn('ShortcutAuth clearAuth failed', err));
+}
