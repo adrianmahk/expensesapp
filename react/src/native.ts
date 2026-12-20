@@ -121,7 +121,11 @@ export function clearShortcutAuth(): void {
  */
 export async function nativeGoogleSignIn(): Promise<{ idToken: string; accessToken: string | null }> {
   const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
-  const result = await FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true });
+  const result = await Promise.race([
+    FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true }),
+    new Promise<never>((_, reject) => setTimeout(
+      () => reject(new Error('Google sign-in timed out waiting for callback')), 120_000)),
+  ]);
   const idToken = result.credential?.idToken;
   if (!idToken) throw new Error('Google sign-in returned no idToken');
   return { idToken, accessToken: result.credential?.accessToken ?? null };

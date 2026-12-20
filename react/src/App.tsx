@@ -728,6 +728,7 @@ export default function App() {
         // sign the tokens into the Firebase JS SDK (same uid as web).
         const { idToken, accessToken } = await nativeGoogleSignIn();
         await signInWithCredential(getAuth(), GoogleAuthProvider.credential(idToken, accessToken ?? undefined));
+        bump();
       } else {
         await signInWithPopup(getAuth(), new GoogleAuthProvider());
       }
@@ -739,7 +740,9 @@ export default function App() {
           : state.settings.language === 'ja'
           ? 'Google ログインは未設定です（GoogleService-Info.plist が必要）。メールでログインしてください。'
           : 'Google 登入未設定完成（缺 GoogleService-Info.plist），暫時用電郵登入。');
-      } else if (!/cancel/i.test(msg)) {
+      } else if (isNative() || !/cancel/i.test(msg)) {
+        // On native, never swallow: a sheet that closes with no login must
+        // say why (SDK reports some callback failures as 'canceled').
         authError(err);
       }
     }
