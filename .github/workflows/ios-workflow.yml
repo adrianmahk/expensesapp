@@ -39,6 +39,17 @@ jobs:
       - run: python3 make_icons.py
       - run: npm run build
       - run: npx cap sync ios
+      - name: Sync Google URL scheme from GoogleService-Info.plist
+        run: |
+          PLIST="ios/App/App/GoogleService-Info.plist"
+          INFO="ios/App/App/Info.plist"
+          REV=$(/usr/libexec/PlistBuddy -c "Print :REVERSED_CLIENT_ID" "$PLIST")
+          CID=$(/usr/libexec/PlistBuddy -c "Print :CLIENT_ID" "$PLIST")
+          /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $REV" "$INFO" || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Editor" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $REV" "$INFO"
+          /usr/libexec/PlistBuddy -c "Set :GIDClientID $CID" "$INFO" || \
+            /usr/libexec/PlistBuddy -c "Add :GIDClientID string $CID" "$INFO"
+          echo "Google URL scheme: $REV"
       - name: Build (unsigned)
         working-directory: react/ios/App
         run: |
@@ -107,6 +118,17 @@ jobs:
   #     - run: python3 make_icons.py
   #     - run: npm run build
   #     - run: npx cap sync ios
+  # - name: Sync Google URL scheme from GoogleService-Info.plist
+  #   run: |
+  #     PLIST="ios/App/App/GoogleService-Info.plist"
+  #     INFO="ios/App/App/Info.plist"
+  #     REV=$(/usr/libexec/PlistBuddy -c "Print :REVERSED_CLIENT_ID" "$PLIST")
+  #     CID=$(/usr/libexec/PlistBuddy -c "Print :CLIENT_ID" "$PLIST")
+  #     /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $REV" "$INFO" || \
+  #       /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" -c "Add :CFBundleURLTypes:0:CFBundleTypeRole string Editor" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $REV" "$INFO"
+  #     /usr/libexec/PlistBuddy -c "Set :GIDClientID $CID" "$INFO" || \
+  #       /usr/libexec/PlistBuddy -c "Add :GIDClientID string $CID" "$INFO"
+  #     echo "Google URL scheme: $REV"
   #     - name: Install signing certificate and profile
   #       env:
   #         CERT_B64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
