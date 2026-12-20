@@ -35,6 +35,13 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: react/package-lock.json
+      - name: Select Xcode 26.3
+        # firebase-ios-sdk 13.3 (via @capacitor-firebase/authentication)
+        # requires Xcode 26.2+ / Swift 6.2; macos-15 defaults to Xcode
+        # 16.4, which fails SwiftPM resolution (xcodebuild exit 74).
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
       - run: npm ci
       - run: python3 make_icons.py
       - run: npm run build
@@ -114,6 +121,10 @@ jobs:
   #         node-version: 24
   #         cache: npm
   #         cache-dependency-path: react/package-lock.json
+  #     - name: Select Xcode 26.3
+  #       run: |
+  #         sudo xcode-select -s /Applications/Xcode_26.3.app
+  #         xcodebuild -version
   #     - run: npm ci
   #     - run: python3 make_icons.py
   #     - run: npm run build
