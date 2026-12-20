@@ -42,7 +42,7 @@ interface Ui {
   tab: string; page: string; selectedCurrency: string; selectedAccountId: string | null;
   amountMinor: number; amountText: string | null; description: string; addAccountOpen: boolean; selectedDate: string;
   filters: { accounts: Set<string>; currencies: Set<string>; query: string };
-  editingEntryId: string | null; editingAmountId: string | null;
+  editingEntryId: string | null; editingAmountId: string | null; editingTimeId: string | null;
   modal: any; onboardingStep: number; currencySearch: string;
   authEmail: string; authPassword: string; configText: string;
   importPreview: ImportPreview | null; importSettingsToo: boolean;
@@ -69,7 +69,7 @@ export default function App() {
     selectedAccountId: null, amountMinor: 0, amountText: null, description: '',
     addAccountOpen: false, selectedDate: todayHK(),
     filters: { accounts: new Set(), currencies: new Set(), query: '' },
-    editingEntryId: null, editingAmountId: null, modal: null, onboardingStep: 0,
+    editingEntryId: null, editingAmountId: null, editingTimeId: null, modal: null, onboardingStep: 0,
     currencySearch: '', authEmail: '', authPassword: '', configText: '',
     importPreview: null, importSettingsToo: false, syncStatus: 'local',
     cloudUser: null, conflict: null, loginIntent: false, suppressClickUntil: 0,
@@ -240,7 +240,8 @@ export default function App() {
       persistLocal(); scheduleCloudSave();
     }
     ui.amountMinor = 0; ui.description = '';
-    if (acc) ui.selectedAccountId = acc.id;
+    // Selection state is only changed by single-tapping an account tile.
+    // Drag-and-drop saving (and the save button) must not change it.
     toast(t('saved'));
     bump();
     return true;
@@ -1114,7 +1115,7 @@ export default function App() {
     const onOffline = () => { if (ui.cloudUser) { ui.syncStatus = 'offline'; bump(); } };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && (ui.editingEntryId || ui.editingAmountId)) {
-        ui.editingEntryId = null; ui.editingAmountId = null; bump();
+        ui.editingEntryId = null; ui.editingAmountId = null; ui.editingTimeId = null; bump();
       }
     };
     window.addEventListener('online', onOnline);
@@ -1255,7 +1256,7 @@ export default function App() {
           .map(([key, label]) => (
             <button key={key} type="button"
               className={`relative border-0 bg-transparent py-3.5 text-base ${ui.tab === key ? 'text-[var(--accent)] font-bold' : 'text-[var(--dim)] font-medium'}`}
-              onClick={() => { ui.tab = key; ui.page = 'main'; ui.editingEntryId = null; ui.editingAmountId = null; bump(); }}>
+              onClick={() => { ui.tab = key; ui.page = 'main'; ui.editingEntryId = null; ui.editingAmountId = null; ui.editingTimeId = null; bump(); }}>
               {ui.tab === key && <span className="absolute top-0 left-8 right-8 h-0.5 rounded-full bg-[var(--accent)]" />}
               {label}
             </button>
@@ -1450,12 +1451,27 @@ export default function App() {
     });
   };
 
+  // datetime-local value (Asia/Hong_Kong wall time) for an entry.
+  const entryLocalInputValue = (e: Entry): string => {
+    const d = e.createdAt ? new Date(e.createdAt) : null;
+    if (!d || isNaN(d.getTime())) return `${e.date}T12:00`;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find(x => x.type === type)!.value;
+    const hour = get('hour') === '24' ? '00' : get('hour');
+    return `${get('year')}-${get('month')}-${get('day')}T${hour}:${get('minute')}`;
+  };
+
   const entryRow = (e: Entry) => {
-    const editing = ui.editingEntryId === e.id;
+    const editingDesc = ui.editingEntryId === e.id;
+    const editingTime = ui.editingTimeId === e.id;
+    const editing = editingDesc || editingTime;
     return (
       <div key={e.id} className="flex items-center gap-2.5 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3 my-2">
         <div className="flex-1 min-w-0">
-          {editing ? (
+          {editingDesc ? (
             <form className="flex gap-1.5 w-full" onSubmit={ev => {
               ev.preventDefault();
               const located = locateEntry(e.id);
@@ -1478,10 +1494,33 @@ export default function App() {
             </form>
           ) : (
             <div className={`text-base font-medium break-words ${e.description ? '' : 'text-[var(--dim)] font-semibold'}`}
-              onClick={() => { ui.editingEntryId = e.id; ui.editingAmountId = null; bump(); }}>
+              onClick={() => { ui.editingEntryId = e.id; ui.editingAmountId = null; ui.editingTimeId = null; bump(); }}>
               {e.description || t('addDesc')}
             </div>
           )}
+          {editingTime ? (
+            <form className="flex gap-1.5 items-center mt-1.5 w-full" onSubmit={ev => {
+              ev.preventDefault();
+              const located = locateEntry(e.id);
+              const input = (ev.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
+              const value = input.value; // YYYY-MM-DDTHH:mm in Asia/Hong_Kong
+              const parsed = value ? new Date(`${value}:00+08:00`) : null;
+              if (!located || !parsed || isNaN(parsed.getTime())) { toast(t('editTime')); return; }
+              located.entry.createdAt = parsed.toISOString();
+              located.entry.date = value.slice(0, 10);
+              located.entry.updatedAt = new Date().toISOString();
+              if (located.ledger) saveLedger(located.ledger);
+              else { persistLocal(); scheduleCloudSave(); }
+              ui.editingTimeId = null; bump();
+            }}>
+              <input type="datetime-local" autoFocus defaultValue={entryLocalInputValue(e)}
+                aria-label={t('editTime')}
+                className="flex-1 min-w-0 border border-[var(--accent)] rounded-xl px-2.5 py-2 text-base bg-[var(--surface)] outline-none" />
+              <button type="submit" className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-2xl px-3 py-2 text-sm font-semibold shrink-0">{t('save')}</button>
+              <button type="button" className="border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-2 text-sm font-semibold shrink-0"
+                onClick={() => { ui.editingTimeId = null; bump(); }}>{t('cancel')}</button>
+            </form>
+          ) : (
           <div className="flex gap-2 items-center mt-1 flex-wrap">
             <button type="button" title={t('chooseAccount')}
               className="border border-[var(--border)] bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]"
@@ -1489,10 +1528,15 @@ export default function App() {
               {e.accountId ? accountDisplayName(e) + ' ▾' : t('addCategory')}
             </button>
             <span className="text-[var(--dim)] text-sm">
-              {entryTimeText(e)}
+              <button type="button" title={t('editTime')}
+                className="border-0 bg-transparent p-0 text-[var(--dim)] text-sm tabular-nums"
+                onClick={() => { ui.editingTimeId = e.id; ui.editingEntryId = null; ui.editingAmountId = null; bump(); }}>
+                {entryTimeText(e)}
+              </button>
               {e.sharedLedgerId && e.createdByName ? ' · 👥 ' + t('recordedBy', { name: e.createdByName }) : ''}
             </span>
           </div>
+          )}
         </div>
         {!editing && (ui.editingAmountId === e.id ? (
           <form className="flex gap-1.5 items-center" onSubmit={ev => {
@@ -1521,7 +1565,7 @@ export default function App() {
         ) : (
           <button type="button" title={t('editAmount')}
             className="text-base font-semibold tabular-nums whitespace-nowrap border-0 bg-transparent px-0.5 py-1.5"
-            onClick={() => { ui.editingAmountId = e.id; ui.editingEntryId = null; bump(); }}>
+            onClick={() => { ui.editingAmountId = e.id; ui.editingEntryId = null; ui.editingTimeId = null; bump(); }}>
             {formatMoney(e.amount, e.currency)}
           </button>
         ))}
