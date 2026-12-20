@@ -1,0 +1,2 @@
+/* Localized app name: base Info.plist stays ASCII for SideStore/AltStore App ID registration */
+CFBundleDisplayName = "記帳";
