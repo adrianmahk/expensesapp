@@ -10,7 +10,7 @@ import {
   arrayUnion, arrayRemove, deleteField, enableIndexedDbPersistence, Firestore,
 } from 'firebase/firestore';
 import { FIREBASE_CONFIG } from './firebaseConfig';
-import { clearShortcutAuth, isNative, nativeGoogleSignIn, nativeGoogleSignOut, storeShortcutAuth } from './native';
+import { APP_VERSION, clearShortcutAuth, isNative, lastGoogleStage, nativeGoogleSignIn, nativeGoogleSignOut, recordGoogleStage, storeShortcutAuth } from './native';
 import {
   CURRENCIES, CURRENCY_CODES, I18N, LANGUAGES, AccountView, AppState, Entry,
   ImportPreview, Ledger, LS_CONFIG, LS_META, LS_PENDING_INVITE, LS_STATE,
@@ -98,10 +98,10 @@ export default function App() {
     if (vars) for (const k in vars) str = str.replace('{' + k + '}', String(vars[k]));
     return str;
   };
-  const toast = (msg: string) => {
+  const toast = (msg: string, ms = 2400) => {
     ui.toast = msg; bump();
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => { ui.toast = ''; bump(); }, 2400);
+    toastTimer.current = setTimeout(() => { ui.toast = ''; bump(); }, ms);
   };
   const saveMeta = () => localStorage.setItem(LS_META, JSON.stringify(metaRef.current));
   const persistLocal = () => localStorage.setItem(LS_STATE, JSON.stringify(stateRef.current));
@@ -718,7 +718,7 @@ export default function App() {
       return false;
     }
   };
-  const authError = (err: any) => toast(t('loginFailed', { msg: (err && (err.code || err.message)) || '' }));
+  const authError = (err: any) => toast(t('loginFailed', { msg: (err && (err.code || err.message)) || '' }), 9000);
   const googleLogin = async () => {
     ui.loginIntent = true;
     if (!initFirebase()) return;
@@ -727,7 +727,9 @@ export default function App() {
         // WKWebView blocks the web popup; use the native Google sheet and
         // sign the tokens into the Firebase JS SDK (same uid as web).
         const { idToken, accessToken } = await nativeGoogleSignIn();
+        recordGoogleStage('signing into Firebase');
         await signInWithCredential(getAuth(), GoogleAuthProvider.credential(idToken, accessToken ?? undefined));
+        recordGoogleStage('signed in');
         bump();
       } else {
         await signInWithPopup(getAuth(), new GoogleAuthProvider());
@@ -1930,6 +1932,10 @@ export default function App() {
           }}>
           {state.settings.language === 'en' ? 'Check for updates' : state.settings.language === 'ja' ? '更新を確認' : '檢查更新'}
         </button>
+        <p className="text-[var(--dim)] text-xs mt-2.5 mb-0 break-all">
+          {APP_VERSION}{isNative() ? ' · native' : ' · web'}
+          {lastGoogleStage() ? ` · Google: ${lastGoogleStage()}` : ''}
+        </p>
       </div>
       <div className={C.card}>
         <h2 className="text-base font-semibold mt-0 mb-2.5">{t('exportData')}</h2>

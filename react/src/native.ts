@@ -119,15 +119,43 @@ export function clearShortcutAuth(): void {
  * Throws with a descriptive message if GoogleService-Info.plist in the
  * app bundle is still the placeholder (no real CLIENT_ID).
  */
+const GOOGLE_STAGE_KEY = 'google-login-stage';
+
+/** Diagnostic breadcrumb shown in Settings, so a screenshot tells where
+ *  native Google sign-in stopped. */
+export function recordGoogleStage(stage: string): void {
+  try {
+    localStorage.setItem(GOOGLE_STAGE_KEY,
+      `${new Date().toISOString()} ${stage}`);
+  } catch { /* storage unavailable */ }
+}
+
+export function lastGoogleStage(): string {
+  try { return localStorage.getItem(GOOGLE_STAGE_KEY) || ''; }
+  catch { return ''; }
+}
+
 export async function nativeGoogleSignIn(): Promise<{ idToken: string; accessToken: string | null }> {
+  recordGoogleStage('starting');
   const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
-  const result = await Promise.race([
-    FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true }),
-    new Promise<never>((_, reject) => setTimeout(
-      () => reject(new Error('Google sign-in timed out waiting for callback')), 120_000)),
-  ]);
+  recordGoogleStage('plugin-loaded, sheet opening');
+  let result;
+  try {
+    result = await Promise.race([
+      FirebaseAuthentication.signInWithGoogle({ skipNativeAuth: true }),
+      new Promise<never>((_, reject) => setTimeout(
+        () => reject(new Error('Google sign-in timed out waiting for callback')), 120_000)),
+    ]);
+  } catch (err: any) {
+    recordGoogleStage(`error: ${err?.code || err?.message || err}`);
+    throw err;
+  }
+  recordGoogleStage('plugin-resolved');
   const idToken = result.credential?.idToken;
-  if (!idToken) throw new Error('Google sign-in returned no idToken');
+  if (!idToken) {
+    recordGoogleStage('error: no idToken in result');
+    throw new Error('Google sign-in returned no idToken');
+  }
   return { idToken, accessToken: result.credential?.accessToken ?? null };
 }
 

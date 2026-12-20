@@ -1,6 +1,32 @@
 import UIKit
+import Capacitor
 
-// Deliberately empty. SwiftUI owns the window, and a scene delegate that implements
-// scene(_:openURLContexts:) would take URL delivery away from App.swift's .onOpenURL.
-// This exists so per-scene UIKit APIs that SwiftUI does not surface have somewhere to go.
-class SceneDelegate: UIResponder, UIWindowSceneDelegate {}
+// AppDelegate's configurationForConnecting sets this as the scene delegate
+// class. With an explicit UISceneDelegate, iOS delivers open-URL contexts
+// HERE, not to SwiftUI's .onOpenURL — an empty delegate silently drops the
+// Google Sign-In app-switch callback (sheet closes, JS promise never
+// resolves). Forward everything: Google SDK first, then Capacitor's proxy
+// (which posts .capacitorOpenURL for plugins).
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        for context in connectionOptions.urlContexts {
+            GoogleSignInURLHandler.handle(context.url)
+        }
+        SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            GoogleSignInURLHandler.handle(context.url)
+        }
+        SceneDelegateProxy.shared.scene(scene, openURLContexts: URLContexts)
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        SceneDelegateProxy.shared.scene(scene, continue: userActivity)
+    }
+}
