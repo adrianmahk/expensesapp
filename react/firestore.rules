@@ -3,10 +3,13 @@ rules_version = '2';
 // 記帳 PWA Firestore Security Rules（含共享帳戶）
 // 將呢段貼去 Firebase Console → Firestore Database → Rules → 發布。
 //
-// 數據模型：
-//   users/{uid}/state/app   個人數據，只准本人讀寫
-//   ledgers/{ledgerId}      共享帳戶，只准成員讀寫；加入要憑有效邀請碼
-//   invites/{code}          邀請碼，知個碼先讀到（唔可以 list 人哋嘅）
+// 數據模型（table 式：一份文件 = 一行）：
+//   users/{uid}/state/app        個人帳戶+設定，只准本人讀寫
+//   users/{uid}/entries/{id}     個人紀錄，一筆一份文件，只准本人
+//   ledgers/{ledgerId}           共享帳戶資料（名/成員），只准成員
+//   ledgers/{ledgerId}/entries/{id} 共享紀錄，一筆一份，只准成員
+//   invites/{code}               邀請碼，知個碼先讀到（唔可以 list 人哋嘅）
+// 舊版 entries array 欄位保留兼容：新 app 搬遷完會清空佢。
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -33,6 +36,13 @@ service cloud.firestore {
     }
 
     // ---- 個人數據：只准本人 ----
+    match /users/{uid}/state/{document} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+    match /users/{uid}/entries/{entryId} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+    // 舊路徑兼容（舊版 app 只用 state/app，呢條唔會放寬任何嘢）
     match /users/{uid}/{document=**} {
       allow read, write: if signedIn() && request.auth.uid == uid;
     }
@@ -51,7 +61,7 @@ service cloud.firestore {
         // 成員入帳／改描述／刪紀錄（改名只准擁有者）
         (isMember(resource.data)
           && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['name', 'entries', 'updatedAtMs', 'updatedAt', 'lastModifiedBy'])
+               .hasOnly(['name', 'entries', 'entriesMigrated', 'schemaVersion', 'updatedAtMs', 'updatedAt', 'lastModifiedBy'])
           && (request.resource.data.name == resource.data.name
               || resource.data.ownerUid == request.auth.uid))
         // 擁有者管理成員（移除成員）；擁有者本人要留喺名單
@@ -82,6 +92,12 @@ service cloud.firestore {
 
       // 刪除成個共享帳戶：只准擁有者
       allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+
+      // 共享紀錄：一筆一份文件，只准成員讀寫
+      match /entries/{entryId} {
+        allow read, write: if signedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/ledgers/$(ledgerId)).data.memberUids;
+      }
     }
 
     // ---- 邀請碼 ----

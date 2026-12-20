@@ -15,7 +15,8 @@ import {
   ImportPreview, Ledger, LS_CONFIG, LS_META, LS_PENDING_INVITE, LS_STATE,
   addDays, buildExportCSV, buildExportJSON, currencyName, deviceId, download,
   entryTimeText, formatMoney, generateInviteCode, localeOf, minorFactor,
-  normalizeInviteCode, parseConfigText, parseImportFile, sanitizeLedger,
+  diffEntries, entryHashMap, mergeRemoteEntries, normalizeInviteCode,
+  parseConfigText, parseImportFile, sanitizeEntry, sanitizeLedger,
   sanitizeState, stateHash, todayHK, totalsByCurrency, uid,
 } from './lib';
 
@@ -75,8 +76,15 @@ export default function App() {
     pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null,
     deltaText: '', toast: '',
   });
-  const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any }>(
-    { db: null, ready: false, saveTimer: null, unsub: null, ledgerUnsub: null });
+  const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any;
+    entriesUnsub: any; ledgerEntriesUnsubs: Map<string, any>;
+    syncedPersonal: Map<string, string>; syncedLedgers: Map<string, Map<string, string>>;
+    cloudReady: boolean; migratingLedgers: Set<string> }>({
+    db: null, ready: false, saveTimer: null, unsub: null, ledgerUnsub: null,
+    entriesUnsub: null, ledgerEntriesUnsubs: new Map(),
+    syncedPersonal: new Map(), syncedLedgers: new Map(),
+    cloudReady: false, migratingLedgers: new Set(),
+  });
   const toastTimer = useRef<any>(null);
 
   const state = stateRef.current;
@@ -323,6 +331,31 @@ export default function App() {
   };
   const cloudDocRef = (uidValue: string) =>
     doc(fbRef.current.db!, 'users', uidValue, 'state', 'app');
+  const personalEntriesCol = (uidValue: string) =>
+    collection(fbRef.current.db!, 'users', uidValue, 'entries');
+  const ledgerEntriesCol = (ledgerId: string) =>
+    collection(fbRef.current.db!, 'ledgers', ledgerId, 'entries');
+  const entryDocData = (e: Entry) => ({
+    amount: e.amount, currency: e.currency, description: e.description,
+    accountId: e.accountId, accountName: e.accountName, date: e.date,
+    createdAt: e.createdAt, updatedAt: e.updatedAt,
+    createdByUid: e.createdByUid, createdByName: e.createdByName,
+    updatedAtMs: Date.now(),
+  });
+  const batchWriteEntries = async (
+    colRef: ReturnType<typeof collection>, upserts: Entry[], deletes: string[]) => {
+    const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [
+      ...upserts.map(e => (batch: ReturnType<typeof writeBatch>) =>
+        batch.set(doc(colRef, e.id), entryDocData(e), { merge: true })),
+      ...deletes.map(id => (batch: ReturnType<typeof writeBatch>) =>
+        batch.delete(doc(colRef, id))),
+    ];
+    for (let i = 0; i < ops.length; i += 450) {
+      const batch = writeBatch(fbRef.current.db!);
+      ops.slice(i, i + 450).forEach(op => op(batch));
+      await batch.commit();
+    }
+  };
   const scheduleCloudSave = () => {
     const fb = fbRef.current;
     if (!fb.ready || !ui.cloudUser || ui.conflict || needsVerification()) return;
@@ -332,11 +365,17 @@ export default function App() {
   };
   const pushToCloud = async (explicit: boolean) => {
     const fb = fbRef.current;
-    if (!fb.ready || !ui.cloudUser || needsVerification()) return;
+    // Never write before login+migration finished: writing the small state
+    // doc early could clear the legacy entries array before it is migrated.
+    if (!fb.ready || !fb.cloudReady || !ui.cloudUser || needsVerification()) return;
     ui.syncStatus = navigator.onLine ? 'syncing' : 'offline'; bump();
     try {
+      const diff = diffEntries(stateRef.current.entries, fb.syncedPersonal);
+      await batchWriteEntries(personalEntriesCol(ui.cloudUser.uid), diff.upserts, diff.deletes);
+      fb.syncedPersonal = entryHashMap(stateRef.current.entries);
       await setDoc(cloudDocRef(ui.cloudUser.uid), {
-        accounts: stateRef.current.accounts, entries: stateRef.current.entries,
+        accounts: stateRef.current.accounts, entries: [],
+        entriesMigrated: true, schemaVersion: 2,
         settings: stateRef.current.settings, deviceId,
         updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
       });
@@ -374,6 +413,26 @@ export default function App() {
       beginJoin(ui.pendingInvite);
     }
   };
+  const subscribeEntries = (uidValue: string) => {
+    if (fbRef.current.entriesUnsub) fbRef.current.entriesUnsub();
+    fbRef.current.entriesUnsub = onSnapshot(personalEntriesCol(uidValue), snap => {
+      if (ui.conflict || !fbRef.current.cloudReady) return;
+      const remote = snap.docs
+        .map(d => sanitizeEntry({ ...d.data(), id: d.id }))
+        .filter(Boolean) as Entry[];
+      const merged = mergeRemoteEntries(
+        stateRef.current.entries, remote, fbRef.current.syncedPersonal);
+      fbRef.current.syncedPersonal = entryHashMap(remote);
+      const changed = JSON.stringify(merged) !== JSON.stringify(stateRef.current.entries);
+      stateRef.current.entries = merged;
+      if (changed) { persistLocal(); bump(); }
+      // Pending local edits (kept by the merge) still need pushing.
+      if (diffEntries(merged, fbRef.current.syncedPersonal).upserts.length ||
+          diffEntries(merged, fbRef.current.syncedPersonal).deletes.length) {
+        scheduleCloudSave();
+      }
+    }, err => console.warn('Entries listen failed', err));
+  };
   const subscribeCloud = (uidValue: string) => {
     maybePromptPendingInvite();
     if (fbRef.current.unsub) fbRef.current.unsub();
@@ -388,54 +447,109 @@ export default function App() {
         return;
       }
       if (data.updatedAtMs && data.updatedAtMs === metaRef.current.lastCloudUpdatedAtMs) return;
+      // State doc now carries accounts/settings only; entries come from the
+      // entries collection subscription. Legacy array (unmigrated other
+      // device) is merged in by id so nothing is hidden.
+      const cloudState = sanitizeState(data);
+      const legacy = cloudState.entries;
+      const byId = new Map(stateRef.current.entries.map(e => [e.id, e]));
+      legacy.forEach(e => { if (!byId.has(e.id)) byId.set(e.id, e); });
+      cloudState.entries = [...byId.values()];
       const localDiverged = metaRef.current.lastLocalHash &&
         metaRef.current.lastLocalHash !== stateHash(stateRef.current);
       if (localDiverged && localHasData()) {
-        ui.conflict = { cloudState: sanitizeState(data), updatedAtMs: data.updatedAtMs };
+        ui.conflict = { cloudState, updatedAtMs: data.updatedAtMs };
         bump();
       } else {
-        importCloudState(sanitizeState(data), data.updatedAtMs);
+        importCloudState(cloudState, data.updatedAtMs);
       }
     }, err => {
       console.warn('Cloud listen failed', err);
       ui.syncStatus = navigator.onLine ? 'error' : 'offline'; bump();
     });
+    subscribeEntries(uidValue);
+  };
+  // One-time, idempotent migration: legacy entries[] -> entries collection.
+  // Legacy array is cleared only after every entry doc is verified present.
+  const migratePersonalEntries = async (uidValue: string, data: any): Promise<Entry[]> => {
+    const legacy = sanitizeState(data).entries;
+    const colRef = personalEntriesCol(uidValue);
+    let docs = (await getDocs(colRef)).docs
+      .map(d => sanitizeEntry({ ...d.data(), id: d.id })).filter(Boolean) as Entry[];
+    if (legacy.length && !data.entriesMigrated) {
+      const have = new Set(docs.map(e => e.id));
+      const missing = legacy.filter(e => !have.has(e.id));
+      if (missing.length) await batchWriteEntries(colRef, missing, []);
+      docs = (await getDocs(colRef)).docs
+        .map(d => sanitizeEntry({ ...d.data(), id: d.id })).filter(Boolean) as Entry[];
+      const nowHave = new Set(docs.map(e => e.id));
+      if (!legacy.every(e => nowHave.has(e.id))) {
+        throw new Error('migration-verify-failed');
+      }
+      await updateDoc(cloudDocRef(uidValue), {
+        entries: [], entriesMigrated: true, schemaVersion: 2,
+        updatedAtMs: Date.now(), updatedAt: serverTimestamp(), deviceId,
+      });
+    }
+    const byId = new Map(docs.map(e => [e.id, e]));
+    legacy.forEach(e => { if (!byId.has(e.id)) byId.set(e.id, e); });
+    return [...byId.values()];
   };
   const handleCloudLogin = async (uidValue: string) => {
     ui.syncStatus = 'syncing'; bump();
+    fbRef.current.cloudReady = false;
     let snap;
+    let cloudEntries: Entry[] = [];
     try {
       snap = await getDoc(cloudDocRef(uidValue));
+      if (snap.exists()) {
+        cloudEntries = await migratePersonalEntries(uidValue, snap.data());
+      } else {
+        cloudEntries = (await getDocs(personalEntriesCol(uidValue))).docs
+          .map(d => sanitizeEntry({ ...d.data(), id: d.id })).filter(Boolean) as Entry[];
+      }
     } catch (err) {
-      console.warn('Cloud fetch failed', err);
+      // Migration/fetch failed: legacy data untouched, cloud writes stay
+      // blocked this session so nothing can overwrite the only copy.
+      console.warn('Cloud fetch/migration failed', err);
       ui.syncStatus = navigator.onLine ? 'error' : 'offline'; bump();
-      subscribeCloud(uidValue);
       return;
     }
-    if (!snap.exists()) {
+    fbRef.current.syncedPersonal = entryHashMap(cloudEntries);
+    if (!snap.exists() && cloudEntries.length === 0) {
       if (!stateRef.current.settings.onboarded && !ui.loginIntent) {
         ui.syncStatus = 'local'; bump();
+        fbRef.current.cloudReady = true;
         subscribeCloud(uidValue);
         return;
       }
       stateRef.current.settings.onboarded = true;
       persistLocal();
+      fbRef.current.cloudReady = true;
       await pushToCloud(false);
       bump();
       subscribeCloud(uidValue);
       return;
     }
-    const data: any = snap.data();
+    const data: any = snap.exists() ? snap.data() : {};
     const cloudState = sanitizeState(data);
+    cloudState.entries = cloudEntries;
     const sameDeviceKnown = metaRef.current.uid === uidValue &&
       metaRef.current.lastCloudUpdatedAtMs === data.updatedAtMs;
     const localDiverged = metaRef.current.lastLocalHash &&
       metaRef.current.lastLocalHash !== stateHash(stateRef.current);
+    fbRef.current.cloudReady = true;
     if (!stateRef.current.settings.onboarded || !localHasData()) {
       importCloudState(cloudState, data.updatedAtMs);
       toast(t('cloudImported'));
     } else if (sameDeviceKnown && !localDiverged) {
+      // Same device, nothing pending: adopt cloud entries (may include
+      // records added on another device since last open).
+      stateRef.current.entries = mergeRemoteEntries(
+        stateRef.current.entries, cloudEntries, fbRef.current.syncedPersonal);
+      persistLocal();
       ui.syncStatus = 'synced'; bump();
+      scheduleCloudSave();
     } else if (localDiverged || metaRef.current.uid !== uidValue) {
       ui.conflict = { cloudState, updatedAtMs: data.updatedAtMs };
       ui.syncStatus = 'synced'; bump();
@@ -448,8 +562,10 @@ export default function App() {
     const conflict = ui.conflict;
     ui.conflict = null;
     if (!conflict) { bump(); return; }
+    fbRef.current.cloudReady = true;
     if (choice === 'cloud') {
       importCloudState(conflict.cloudState, conflict.updatedAtMs);
+      fbRef.current.syncedPersonal = entryHashMap(conflict.cloudState.entries);
       toast(t('cloudImported'));
     } else if (choice === 'merge') {
       mergeData(conflict.cloudState, true);
@@ -467,15 +583,78 @@ export default function App() {
     }
     maybePromptPendingInvite();
   };
+  const migrateLedgerEntries = async (ledger: Ledger, legacy: Entry[]) => {
+    if (!legacy.length || fbRef.current.migratingLedgers.has(ledger.id)) return;
+    fbRef.current.migratingLedgers.add(ledger.id);
+    try {
+      const colRef = ledgerEntriesCol(ledger.id);
+      const docs = (await getDocs(colRef)).docs
+        .map(d => sanitizeEntry({ ...d.data(), id: d.id }, ledger.id, ledger.name))
+        .filter(Boolean) as Entry[];
+      const have = new Set(docs.map(e => e.id));
+      const missing = legacy.filter(e => !have.has(e.id));
+      // Deterministic ids + merge: two members migrating at once is harmless.
+      if (missing.length) await batchWriteEntries(colRef, missing, []);
+      const verify = (await getDocs(colRef)).docs.map(d => d.id);
+      if (!legacy.every(e => verify.includes(e.id))) throw new Error('verify');
+      await updateDoc(doc(fbRef.current.db!, 'ledgers', ledger.id), {
+        entries: [], entriesMigrated: true, schemaVersion: 2,
+        updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
+        lastModifiedBy: ui.cloudUser ? ui.cloudUser.uid : null,
+      });
+    } catch (err) {
+      // Legacy array left untouched; retried on next login/snapshot.
+      console.warn('Ledger migration deferred', ledger.id, err);
+    } finally {
+      fbRef.current.migratingLedgers.delete(ledger.id);
+    }
+  };
+  const subscribeLedgerEntries = (ledgerId: string) => {
+    if (fbRef.current.ledgerEntriesUnsubs.has(ledgerId)) return;
+    const unsub = onSnapshot(ledgerEntriesCol(ledgerId), snap => {
+      const ledger = findLedger(ledgerId);
+      if (!ledger) return;
+      const remote = snap.docs
+        .map(d => sanitizeEntry({ ...d.data(), id: d.id }, ledgerId, ledger.name))
+        .filter(Boolean) as Entry[];
+      const synced = fbRef.current.syncedLedgers.get(ledgerId) || new Map();
+      const merged = mergeRemoteEntries(ledger.entries, remote, synced);
+      fbRef.current.syncedLedgers.set(ledgerId, entryHashMap(remote));
+      const changed = JSON.stringify(merged) !== JSON.stringify(ledger.entries);
+      ledger.entries = merged;
+      if (changed) bump();
+      const diff = diffEntries(merged, entryHashMap(remote));
+      if (diff.upserts.length || diff.deletes.length) saveLedger(ledger);
+    }, err => console.warn('Ledger entries listen failed', err));
+    fbRef.current.ledgerEntriesUnsubs.set(ledgerId, unsub);
+  };
   const subscribeLedgers = (uidValue: string) => {
     if (fbRef.current.ledgerUnsub) fbRef.current.ledgerUnsub();
     const q = query(collection(fbRef.current.db!, 'ledgers'),
       where('memberUids', 'array-contains', uidValue));
     fbRef.current.ledgerUnsub = onSnapshot(q, snap => {
-      ledgersRef.current = snap.docs
-        .map(d => sanitizeLedger(d.data(), d.id))
-        .filter(Boolean) as Ledger[];
+      const previous = new Map(ledgersRef.current.map(l => [l.id, l]));
+      ledgersRef.current = snap.docs.map(d => {
+        const data: any = d.data();
+        const ledger = sanitizeLedger(data, d.id);
+        if (!ledger) return null;
+        const prev = previous.get(d.id);
+        const legacy = ledger.entries;
+        // Keep already-loaded subcollection entries; union legacy by id.
+        const byId = new Map((prev ? prev.entries : []).map(e => [e.id, e]));
+        legacy.forEach(e => { if (!byId.has(e.id)) byId.set(e.id, e); });
+        ledger.entries = [...byId.values()];
+        if (legacy.length && !data.entriesMigrated) {
+          migrateLedgerEntries(ledger, legacy);
+        }
+        return ledger;
+      }).filter(Boolean) as Ledger[];
       ledgersRef.current.sort((a, b) => a.name.localeCompare(b.name));
+      const liveIds = new Set(ledgersRef.current.map(l => l.id));
+      for (const [id, unsub] of [...fbRef.current.ledgerEntriesUnsubs]) {
+        if (!liveIds.has(id)) { unsub(); fbRef.current.ledgerEntriesUnsubs.delete(id); }
+      }
+      ledgersRef.current.forEach(l => subscribeLedgerEntries(l.id));
       if (isSharedKey(ui.selectedAccountId) &&
           !findLedger(ledgerIdFromKey(ui.selectedAccountId!))) {
         ui.selectedAccountId = null;
@@ -509,7 +688,13 @@ export default function App() {
           handleCloudLogin(user.uid);
         } else {
           if (fbRef.current.unsub) { fbRef.current.unsub(); fbRef.current.unsub = null; }
+          if (fbRef.current.entriesUnsub) { fbRef.current.entriesUnsub(); fbRef.current.entriesUnsub = null; }
           if (fbRef.current.ledgerUnsub) { fbRef.current.ledgerUnsub(); fbRef.current.ledgerUnsub = null; }
+          fbRef.current.ledgerEntriesUnsubs.forEach(u => u());
+          fbRef.current.ledgerEntriesUnsubs.clear();
+          fbRef.current.syncedPersonal = new Map();
+          fbRef.current.syncedLedgers = new Map();
+          fbRef.current.cloudReady = false;
           ledgersRef.current = [];
           ui.invites = []; ui.latestInvite = null;
           if (isSharedKey(ui.selectedAccountId)) ui.selectedAccountId = null;
@@ -548,14 +733,22 @@ export default function App() {
   };
 
   /* ---------- shared accounts ---------- */
-  const saveLedger = (ledger: Ledger) => {
-    if (!fbRef.current.ready || !ui.cloudUser) return Promise.resolve();
+  const saveLedger = async (ledger: Ledger) => {
+    if (!fbRef.current.ready || !ui.cloudUser || needsVerification()) return;
     ledger.updatedAtMs = Date.now();
-    return updateDoc(doc(fbRef.current.db!, 'ledgers', ledger.id), {
-      name: ledger.name, entries: ledger.entries,
-      updatedAtMs: ledger.updatedAtMs, updatedAt: serverTimestamp(),
-      lastModifiedBy: ui.cloudUser.uid,
-    }).catch(err => { console.warn('Ledger save failed', err); toast(t('syncError')); });
+    try {
+      const synced = fbRef.current.syncedLedgers.get(ledger.id) || new Map();
+      const diff = diffEntries(ledger.entries, synced);
+      await batchWriteEntries(ledgerEntriesCol(ledger.id), diff.upserts, diff.deletes);
+      fbRef.current.syncedLedgers.set(ledger.id, entryHashMap(ledger.entries));
+      await updateDoc(doc(fbRef.current.db!, 'ledgers', ledger.id), {
+        name: ledger.name,
+        updatedAtMs: ledger.updatedAtMs, updatedAt: serverTimestamp(),
+        lastModifiedBy: ui.cloudUser.uid,
+      });
+    } catch (err) {
+      console.warn('Ledger save failed', err); toast(t('syncError'));
+    }
   };
   const memberInfo = () => ({
     displayName: ui.cloudUser!.displayName || null,
@@ -574,10 +767,16 @@ export default function App() {
     await setDoc(ref, {
       name: ledger.name, ownerUid: ledger.ownerUid,
       memberUids: ledger.memberUids, members: ledger.members,
-      entries: ledger.entries, createdAt: now,
+      entries: [], entriesMigrated: true, schemaVersion: 2, createdAt: now,
       updatedAtMs: ledger.updatedAtMs, updatedAt: serverTimestamp(),
       lastModifiedBy: ui.cloudUser!.uid,
     });
+    if (entries.length) {
+      await batchWriteEntries(ledgerEntriesCol(ref.id),
+        entries.map(e => ({ ...e, accountId: ref.id })), []);
+    }
+    fbRef.current.syncedLedgers.set(ref.id,
+      entryHashMap(entries.map(e => ({ ...e, accountId: ref.id }))));
     return ledger;
   };
   const convertAccountToShared = async (accountId: string) => {
@@ -784,7 +983,18 @@ export default function App() {
           .forEach(d => batch.delete(d.ref));
         await batch.commit().catch(() => {});
       }
+      const entryDocs = await getDocs(ledgerEntriesCol(ledgerId)).catch(() => null);
+      if (entryDocs) {
+        for (let i = 0; i < entryDocs.docs.length; i += 450) {
+          const batch = writeBatch(fbRef.current.db!);
+          entryDocs.docs.slice(i, i + 450).forEach(d => batch.delete(d.ref));
+          await batch.commit();
+        }
+      }
       await deleteDoc(doc(fbRef.current.db!, 'ledgers', ledgerId));
+      const unsub = fbRef.current.ledgerEntriesUnsubs.get(ledgerId);
+      if (unsub) { unsub(); fbRef.current.ledgerEntriesUnsubs.delete(ledgerId); }
+      fbRef.current.syncedLedgers.delete(ledgerId);
       ledgersRef.current = ledgersRef.current.filter(l => l.id !== ledgerId);
       if (ui.selectedAccountId === sharedKey(ledgerId)) ui.selectedAccountId = null;
       ui.modal = null;
@@ -1588,7 +1798,12 @@ export default function App() {
               try {
                 const snap = await getDoc(cloudDocRef(ui.cloudUser!.uid));
                 if (snap.exists()) {
-                  importCloudState(sanitizeState(snap.data()), (snap.data() as any).updatedAtMs);
+                  const entries = await migratePersonalEntries(ui.cloudUser!.uid, snap.data());
+                  const cloudState = sanitizeState(snap.data());
+                  cloudState.entries = entries;
+                  fbRef.current.syncedPersonal = entryHashMap(entries);
+                  fbRef.current.cloudReady = true;
+                  importCloudState(cloudState, (snap.data() as any).updatedAtMs);
                   toast(t('cloudImported'));
                 } else toast(t('noCloudSave'));
               } catch { toast(t('syncError')); }

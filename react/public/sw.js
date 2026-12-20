@@ -1,5 +1,5 @@
 // 記帳 PWA service worker — network-first app shell, cache fallback offline.
-const CACHE_NAME = 'expense-react-v4';
+const CACHE_NAME = 'expense-react-v5';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

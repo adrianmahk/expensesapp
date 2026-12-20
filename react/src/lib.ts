@@ -328,3 +328,65 @@ export function parseConfigText(text: string): any {
     .replace(/,\s*}/g, '}');
   return JSON.parse(jsonish);
 }
+
+/* ---------- Table-like cloud storage: one Firestore doc per entry ---------- */
+export function sanitizeEntry(raw: any, accountIdOverride?: string | null,
+  accountNameOverride?: string | null): Entry | null {
+  if (!raw || !raw.id || !CURRENCIES[raw.currency] ||
+      typeof raw.amount !== 'number' || !isFinite(raw.amount) || raw.amount < 0 ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(raw.date || '')) return null;
+  return {
+    id: String(raw.id), amount: raw.amount, currency: raw.currency,
+    accountId: accountIdOverride !== undefined ? accountIdOverride
+      : (raw.accountId ? String(raw.accountId) : null),
+    accountName: accountNameOverride !== undefined ? accountNameOverride
+      : (typeof raw.accountName === 'string' ? raw.accountName : null),
+    description: typeof raw.description === 'string' ? raw.description : '',
+    date: raw.date, createdAt: raw.createdAt || null, updatedAt: raw.updatedAt || null,
+    createdByUid: raw.createdByUid ? String(raw.createdByUid) : null,
+    createdByName: typeof raw.createdByName === 'string' ? raw.createdByName : null,
+  };
+}
+export function entryHash(e: Entry): string {
+  const str = JSON.stringify([e.amount, e.currency, e.accountId, e.accountName,
+    e.description, e.date, e.createdAt, e.updatedAt, e.createdByUid, e.createdByName]);
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+  return String(h);
+}
+export function entryHashMap(entries: Entry[]): Map<string, string> {
+  return new Map(entries.map(e => [e.id, entryHash(e)]));
+}
+/** Diff local entries against last-known cloud hashes. */
+export function diffEntries(local: Entry[], synced: Map<string, string>):
+  { upserts: Entry[]; deletes: string[] } {
+  const localIds = new Set(local.map(e => e.id));
+  return {
+    upserts: local.filter(e => synced.get(e.id) !== entryHash(e)),
+    deletes: [...synced.keys()].filter(id => !localIds.has(id)),
+  };
+}
+/**
+ * Merge a remote entries snapshot into local without losing pending local
+ * edits: remote-new/changed entries are taken unless locally modified;
+ * remote deletions apply only to locally-unmodified entries.
+ */
+export function mergeRemoteEntries(local: Entry[], remote: Entry[],
+  synced: Map<string, string>): Entry[] {
+  const localById = new Map(local.map(e => [e.id, e]));
+  const remoteIds = new Set(remote.map(e => e.id));
+  const out: Entry[] = [];
+  for (const r of remote) {
+    const l = localById.get(r.id);
+    if (!l) { out.push(r); continue; }
+    const localModified = synced.get(r.id) !== entryHash(l);
+    out.push(localModified ? l : r);
+  }
+  for (const l of local) {
+    if (remoteIds.has(l.id)) continue;
+    const wasSynced = synced.has(l.id);
+    const localModified = synced.get(l.id) !== entryHash(l);
+    if (!wasSynced || localModified) out.push(l); // new local, or edited vs remote delete
+  }
+  return out;
+}
