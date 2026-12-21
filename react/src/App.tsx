@@ -1828,11 +1828,17 @@ export default function App() {
       </div>
     );
   };
-  const accountScrollRow = (cards: React.ReactNode, inPicker = false) => (
-    <div data-account-scroll
+  const accountScrollRow = (cards: React.ReactNode, inPicker = false,
+    rowKey?: string) => (
+    // snap-proximity, not mandatory: iOS WebKit can lock a mandatory
+    // snap container after its children are reordered, leaving the
+    // row unswipeable (amount-drag auto-scroll still worked because
+    // it disables snapping). Keying by account order also remounts
+    // a fresh scroll container after a reorder.
+    <div data-account-scroll key={rowKey}
       className={inPicker
-        ? 'flex gap-2.5 overflow-x-auto snap-x snap-mandatory px-1.5 py-2.5 scroll-px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
-        : 'flex gap-2.5 overflow-x-auto snap-x snap-mandatory -mx-5 px-5 py-2.5 scroll-px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'}>
+        ? 'flex gap-2.5 overflow-x-auto snap-x snap-proximity px-1.5 py-2.5 scroll-px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+        : 'flex gap-2.5 overflow-x-auto snap-x snap-proximity -mx-5 px-5 py-2.5 scroll-px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'}>
       {cards}
     </div>
   );
@@ -1996,6 +2002,8 @@ export default function App() {
                     </button>
                   )}
                 </>,
+                false,
+                favs.map(a => a.id).join(','),
               )}
               {ui.addAccountOpen && (
                 <form className="mt-1 border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"

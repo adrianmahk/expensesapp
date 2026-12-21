@@ -21,4 +21,8 @@ assert.match(src, /if \(!ui\.modal && reorderRef\.current\) endReorderRef\.curre
 // Single exit path used by drop and cancel.
 assert.match(src, /if \(r && r\.id === acc\.id\) endReorder\(true\)/);
 assert.match(src, /if \(r && r\.id === acc\.id\) endReorder\(false\)/);
+// Entry row must not use mandatory snap (WebKit locks it after reorder).
+assert.doesNotMatch(src, /snap-mandatory/);
+assert.match(src, /snap-proximity/);
+assert.match(src, /favs\.map\(a => a\.id\)\.join\(','\)/);
 console.log('reorder-cleanup tests passed');
