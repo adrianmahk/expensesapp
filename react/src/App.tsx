@@ -1515,7 +1515,7 @@ export default function App() {
 
   /* Mini daily bar chart (vertical bars, one per day this month),
      shared scale across accounts via st.heatMax. */
-  const miniChart = (st: AccStats, selected: boolean, compact = false) => {
+  const miniChart = (st: AccStats, selected: boolean) => {
     const today = todayHK();
     const month = parseInt(today.slice(5, 7), 10);
     const year = parseInt(today.slice(0, 4), 10);
@@ -1529,13 +1529,11 @@ export default function App() {
     const dimCls = selected ? 'opacity-80' : 'text-[var(--dim)]';
     return (
       <div className="overflow-hidden">
-        {!compact && (
-          <div className={`flex items-baseline justify-between text-[10px] leading-tight mb-1 ${dimCls}`}>
-            <span className="font-semibold">{monthLabel}</span>
-            <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
-          </div>
-        )}
-        <div className={`flex items-end ${compact ? 'h-9 justify-between' : 'h-11 gap-[1.5px]'} overflow-hidden border-b ${selected ? 'border-[var(--on-accent)]/40' : 'border-[var(--border)]'}`}
+        <div className={`flex items-baseline justify-between text-[10px] leading-tight mb-1 ${dimCls}`}>
+          <span className="font-semibold">{monthLabel}</span>
+          <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
+        </div>
+        <div className={`flex items-end h-11 gap-[1.5px] overflow-hidden border-b ${selected ? 'border-[var(--on-accent)]/40' : 'border-[var(--border)]'}`}
           aria-hidden="true">
           {Array.from({ length: daysInMonth }, (_, i) => {
             const day = i + 1;
@@ -1543,12 +1541,9 @@ export default function App() {
             const ratio = st.heatMax > 0 ? amt / st.heatMax : 0;
             const future = day > todayDay;
             return (
-              <div key={day} className={`${compact ? 'shrink-0' : 'flex-1 min-w-0'} rounded-t-[2px]`}
+              <div key={day} className="flex-1 min-w-0 rounded-t-[2px]"
                 title={`${month}/${day}: ${formatMoney(amt, state.settings.mainCurrency)}`}
                 style={{
-                  // Row chart bars match entry-card bar width (~2.5px:
-                  // 122px inner / 31 days); gaps absorb the rest.
-                  ...(compact ? { width: '2.5px' } : {}),
                   height: future || amt <= 0 ? '3px'
                     : `${Math.max(8, Math.min(100, ratio * 100))}%`,
                   background: fill,
@@ -1558,11 +1553,9 @@ export default function App() {
             );
           })}
         </div>
-        {!compact && (
-          <div className={`flex justify-between text-[9px] leading-tight mt-1 ${dimCls}`}>
-            <span>1</span><span>{todayDay}</span><span>{daysInMonth}</span>
-          </div>
-        )}
+        <div className={`flex justify-between text-[9px] leading-tight mt-1 ${dimCls}`}>
+          <span>1</span><span>{todayDay}</span><span>{daysInMonth}</span>
+        </div>
       </div>
     );
   };
@@ -1646,7 +1639,7 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`relative shrink-0 min-h-[104px] flex items-center gap-2.5 border rounded-2xl px-3 pt-3 pb-5 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`relative shrink-0 min-h-[168px] flex items-start gap-2.5 border rounded-2xl px-3 pt-3 pb-3 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
@@ -1667,11 +1660,11 @@ export default function App() {
           </div>
           {totalsLines(st, dimCls, 'text-xs')}
         </div>
-        {/* Chart narrowed to the empty middle column between the
-            今日/本月/總額 labels (left) and amounts (right), anchored
-            to the bottom above the border. */}
-        <div className="absolute left-[84px] right-[168px] bottom-1 opacity-70 pointer-events-none">
-          {miniChart(st, selected, true)}
+        {/* Identical copy of the upright entry-card mini chart
+            (same 122px inner width, height, labels and scale),
+            anchored bottom-centre above the border. */}
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-2 w-[122px] pointer-events-none">
+          {miniChart(st, selected)}
         </div>
         <span className="relative z-[1] flex items-center shrink-0 -mr-1.5">
           <button type="button" aria-label={t('favourite')} aria-pressed={fav} {...stop}
@@ -1931,6 +1924,32 @@ export default function App() {
     return `${get('year')}-${get('month')}-${get('day')}T${hour}:${get('minute')}`;
   };
 
+
+  /* ---------- split one entry across accounts ---------- */
+  const splitEqualTexts = (totalMinor: number, n: number, currency: string): string[] => {
+    const factor = minorFactor(currency);
+    const base = Math.floor(totalMinor / n);
+    const rem = totalMinor - base * n;
+    return Array.from({ length: n }, (_, i) => {
+      const minor = base + (i < rem ? 1 : 0);
+      return CURRENCIES[currency].decimals
+        ? (minor / factor).toFixed(CURRENCIES[currency].decimals)
+        : String(minor);
+    });
+  };
+  const openSplit = (e: Entry) => {
+    const currentKey = e.sharedLedgerId ? sharedKey(e.sharedLedgerId) : e.accountId;
+    const other = allAccounts().find(a => a.id !== currentKey);
+    const keys: (string | null)[] = [currentKey, other ? other.id : null];
+    const totalMinor = Math.round(e.amount * minorFactor(e.currency));
+    const texts = splitEqualTexts(totalMinor, keys.length, e.currency);
+    ui.modal = {
+      type: 'split', entryId: e.id,
+      parts: keys.map((key, i) => ({ key, amountText: texts[i] })),
+    };
+    bump();
+  };
+
   const entryRow = (e: Entry) => {
     const editingDesc = ui.editingEntryId === e.id;
     const editingTime = ui.editingTimeId === e.id;
@@ -1994,6 +2013,9 @@ export default function App() {
               onClick={() => { ui.modal = { type: 'reassign', entryId: e.id }; bump(); }}>
               {e.accountId ? accountDisplayName(e) + ' ▾' : t('addCategory')}
             </button>
+            <button type="button" title={t('splitTitle')}
+              className="border border-[var(--border)] bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]"
+              onClick={() => openSplit(e)}>{t('split')}</button>
             <span className="text-[var(--dim)] text-sm">
               <button type="button" title={t('editTime')}
                 className="border-0 bg-transparent p-0 text-[var(--dim)] text-sm tabular-nums"
@@ -2996,6 +3018,145 @@ export default function App() {
           {actions(
             <button type="button" className={C.btn}
               onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>,
+          )}
+        </>);
+    }
+
+    if (m.type === 'split') {
+      const located = locateEntry(m.entryId);
+      if (!located) return null;
+      const orig = located.entry;
+      const factor = minorFactor(orig.currency);
+      const totalMinor = Math.round(orig.amount * factor);
+      const partMinor = (part: any): number => {
+        const v = Number(String(part.amountText).replace(/,/g, ''));
+        return isFinite(v) && v > 0 ? Math.round(v * factor) : 0;
+      };
+      const parts: { key: string | null; amountText: string }[] = m.parts;
+      const sumMinor = parts.reduce((acc, part) => acc + partMinor(part), 0);
+      const remaining = totalMinor - sumMinor;
+      const valid = parts.length >= 2 && remaining === 0 &&
+        parts.every(part => partMinor(part) > 0);
+      const redistribute = () => {
+        const texts = splitEqualTexts(totalMinor, parts.length, orig.currency);
+        parts.forEach((part, i) => { part.amountText = texts[i]; });
+        bump();
+      };
+      const confirmSplit = () => {
+        if (!valid) return;
+        const now = new Date().toISOString();
+        if (located.ledger) {
+          located.ledger.entries = located.ledger.entries.filter(x => x.id !== orig.id);
+        } else {
+          state.entries = state.entries.filter(x => x.id !== orig.id);
+        }
+        const touchedLedgers = new Set<Ledger>();
+        if (located.ledger) touchedLedgers.add(located.ledger);
+        let personalTouched = !located.ledger;
+        for (const part of parts) {
+          const target = part.key ? findAccount(part.key) : null;
+          const base: Entry = {
+            id: uid(), amount: partMinor(part) / factor, currency: orig.currency,
+            accountId: null, accountName: null,
+            description: orig.description, date: orig.date,
+            createdAt: orig.createdAt, updatedAt: now,
+            createdByUid: ui.cloudUser ? ui.cloudUser.uid : orig.createdByUid,
+            createdByName: ui.cloudUser ? myDisplayName() : orig.createdByName,
+          };
+          if (target && target.shared) {
+            const ledger = findLedger(target.ledgerId!);
+            if (ledger) {
+              ledger.entries.push({ ...base, accountId: ledger.id, accountName: ledger.name });
+              touchedLedgers.add(ledger);
+            }
+          } else {
+            state.entries.push({
+              ...base,
+              accountId: target ? target.id : null,
+              accountName: target ? target.name : null,
+            });
+            personalTouched = true;
+          }
+        }
+        touchedLedgers.forEach(ledger => saveLedger(ledger));
+        if (personalTouched) { persistLocal(); scheduleCloudSave(); }
+        ui.modal = null;
+        toast(t('splitDone'));
+        bump();
+      };
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{t('splitTitle')}</h2>
+          <div className="bg-[var(--surface-2)] rounded-2xl px-3.5 py-3 mb-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-medium break-words min-w-0">
+                {orig.description || t('addDesc')}
+              </span>
+              <span className="font-bold tabular-nums whitespace-nowrap">
+                {formatMoney(orig.amount, orig.currency)}
+              </span>
+            </div>
+            <div className="text-[var(--dim)] text-sm mt-1">
+              {accountDisplayName({ ...orig, sharedLedgerId: located.ledger ? located.ledger.id : undefined })}
+              {' · '}{entryTimeText(orig)}
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            {parts.map((part, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <select aria-label={t('chooseAccount')}
+                  className="flex-1 min-w-0 border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-3 text-base outline-none"
+                  value={part.key ?? '__none__'}
+                  onChange={e => {
+                    part.key = e.target.value === '__none__' ? null : e.target.value;
+                    bump();
+                  }}>
+                  {allAccounts().map(a => (
+                    <option key={a.id} value={a.id}>{a.shared ? '👥 ' : ''}{a.name}</option>
+                  ))}
+                  <option value="__none__">{t('uncategorized')}</option>
+                </select>
+                <span className="text-[var(--dim)] text-sm shrink-0">
+                  {CURRENCIES[orig.currency].label}
+                </span>
+                <input type="text" autoComplete="off" aria-label={t('amount')}
+                  inputMode={CURRENCIES[orig.currency].decimals ? 'decimal' : 'numeric'}
+                  className="w-24 shrink-0 border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-3 text-base tabular-nums text-right outline-none focus:border-[var(--accent)]"
+                  value={part.amountText}
+                  onChange={e => { part.amountText = e.target.value; bump(); }} />
+                {parts.length > 2 && (
+                  <button type="button" aria-label={t('splitRemovePart')}
+                    className="w-9 h-9 shrink-0 rounded-full border-0 bg-transparent text-[var(--dim)] text-lg leading-none"
+                    onClick={() => { parts.splice(i, 1); bump(); }}>×</button>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center justify-between gap-2 mt-3">
+            <button type="button" className={C.linkBtn} onClick={() => {
+              const used = new Set(parts.map(part => part.key));
+              const next = allAccounts().find(a => !used.has(a.id));
+              parts.push({ key: next ? next.id : null, amountText: '' });
+              redistribute();
+            }}>{t('splitAddPart')}</button>
+            <button type="button" className={C.linkBtn} onClick={redistribute}>
+              {t('splitEqual')}
+            </button>
+          </div>
+          <div className={`text-sm font-semibold mt-1 tabular-nums ${remaining === 0 ? 'text-[var(--accent)]' : 'text-[var(--danger)]'}`}>
+            {remaining === 0 ? t('splitExact')
+              : remaining > 0
+                ? t('splitRemaining', { amount: formatMoney(remaining / factor, orig.currency) })
+                : t('splitOver', { amount: formatMoney(-remaining / factor, orig.currency) })}
+          </div>
+          {actions(
+            <>
+              <button type="button" disabled={!valid}
+                className={`${C.btnPrimary} ${valid ? '' : 'opacity-40'}`}
+                onClick={confirmSplit}>{t('splitConfirm')}</button>
+              <button type="button" className={C.btn}
+                onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+            </>,
           )}
         </>);
     }
