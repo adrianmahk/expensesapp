@@ -105,7 +105,8 @@ export const I18N: Record<string, Record<string,string>> = {
     shareFailed: '分享失敗：{msg}', joinFailed: '加入失敗：{msg}',
     inviteMessage: '邀請你加入記帳共享帳戶「{account}」，邀請碼：{code}，連結：{link}',
     allAccounts: '全部帳戶', thisMonth: '今個月', totalAll: '總數', sortBy: '排序', sortCustom: '自訂', sortName: '名稱', sortRecent: '最近使用', favourite: '常用', noFavourites: '未有帳戶，撳「新增帳戶」加返', movePrev: '向前移', moveNext: '向後移', accountMenu: '帳戶選項',
-    today: '今日', records: '紀錄'
+    today: '今日', records: '紀錄',
+    settle: '找數', settled: '已找數', unsettle: '取消找數', settleSelect: '揀嚟找數', settleSelectAll: '全選', settleSelected: '已揀 {n} 筆', settleDone: '找咗 {n} 筆', unsettleDone: '已取消找數', undo: '復原', settledTotal: '已找數', done: '完成',
   },
   zh: {
     appName: '記帳', tabEntry: '記帳', tabToday: '今日', tabHistory: '歷史',
@@ -178,7 +179,8 @@ export const I18N: Record<string, Record<string,string>> = {
     shareFailed: '分享失敗：{msg}', joinFailed: '加入失敗：{msg}',
     inviteMessage: '邀請你加入記帳共享帳戶「{account}」，邀請碼：{code}，連結：{link}',
     allAccounts: '全部帳戶', thisMonth: '本月', totalAll: '總額', sortBy: '排序', sortCustom: '自訂', sortName: '名稱', sortRecent: '最近使用', favourite: '常用', noFavourites: '尚未有帳戶，請新增帳戶', movePrev: '向前移', moveNext: '向後移', accountMenu: '帳戶選項',
-    today: '今天', records: '紀錄'
+    today: '今天', records: '紀錄',
+    settle: '找數', settled: '已找數', unsettle: '取消找數', settleSelect: '選擇找數', settleSelectAll: '全選', settleSelected: '已選 {n} 筆', settleDone: '已找數 {n} 筆', unsettleDone: '已取消找數', undo: '復原', settledTotal: '已找數', done: '完成',
   },
   en: {
     appName: 'Expenses', tabEntry: 'Add', tabToday: 'Today', tabHistory: 'History',
@@ -251,7 +253,8 @@ export const I18N: Record<string, Record<string,string>> = {
     shareFailed: 'Sharing failed: {msg}', joinFailed: 'Joining failed: {msg}',
     inviteMessage: 'Join my shared expense account “{account}”. Invite code: {code}. Link: {link}',
     allAccounts: 'All accounts', thisMonth: 'This month', totalAll: 'Total', sortBy: 'Sort', sortCustom: 'Custom', sortName: 'Name', sortRecent: 'Recent', favourite: 'Favourite', noFavourites: 'No accounts yet — add one below', movePrev: 'Move earlier', moveNext: 'Move later', accountMenu: 'Account options',
-    today: 'Today', records: 'Records'
+    today: 'Today', records: 'Records',
+    settle: 'Settle', settled: 'Settled', unsettle: 'Unsettle', settleSelect: 'Select to settle', settleSelectAll: 'Select all', settleSelected: '{n} selected', settleDone: 'Settled {n} records', unsettleDone: 'Settlement undone', undo: 'Undo', settledTotal: 'Settled', done: 'Done',
   },
   ja: {
     appName: '家計簿', tabEntry: '記録', tabToday: '今日', tabHistory: '履歴',
@@ -324,7 +327,8 @@ export const I18N: Record<string, Record<string,string>> = {
     shareFailed: '共有に失敗しました：{msg}', joinFailed: '参加に失敗しました：{msg}',
     inviteMessage: '家計簿の共有口座「{account}」に招待します。招待コード：{code}、リンク：{link}',
     allAccounts: 'すべての口座', thisMonth: '今月', totalAll: '合計', sortBy: '並び替え', sortCustom: 'カスタム', sortName: '名前', sortRecent: '最近使用', favourite: 'お気に入り', noFavourites: '口座がありません。下から追加してください', movePrev: '前へ移動', moveNext: '後へ移動', accountMenu: '口座オプション',
-    today: '今日', records: '記録'
+    today: '今日', records: '記録',
+    settle: '精算', settled: '精算済み', unsettle: '精算を取り消し', settleSelect: '精算する記録を選択', settleSelectAll: 'すべて選択', settleSelected: '{n} 件選択中', settleDone: '{n} 件を精算しました', unsettleDone: '精算を取り消しました', undo: '元に戻す', settledTotal: '精算済み', done: '完了',
   }
 };
 export const LANGUAGES = [

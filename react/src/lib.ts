@@ -10,6 +10,8 @@ export interface Entry {
   createdAt: string | null; updatedAt: string | null;
   createdByUid: string | null; createdByName: string | null;
   sharedLedgerId?: string;
+  /** Set when settled （找數）: shown struck through, excluded from totals. */
+  settledAt?: string | null;
 }
 export interface Settings {
   language: string; mainCurrency: string; enabledCurrencies: string[];
@@ -81,6 +83,7 @@ export function sanitizeState(raw: any): AppState {
         date: e.date, createdAt: e.createdAt || null, updatedAt: e.updatedAt || null,
         createdByUid: e.createdByUid ? String(e.createdByUid) : null,
         createdByName: typeof e.createdByName === 'string' ? e.createdByName : null,
+        settledAt: typeof e.settledAt === 'string' ? e.settledAt : null,
       }));
   }
   if (raw.settings && typeof raw.settings === 'object') {
@@ -129,6 +132,7 @@ export function sanitizeLedger(raw: any, id: string): Ledger | null {
       date: e.date, createdAt: e.createdAt || null, updatedAt: e.updatedAt || null,
       createdByUid: e.createdByUid ? String(e.createdByUid) : null,
       createdByName: typeof e.createdByName === 'string' ? e.createdByName : null,
+      settledAt: typeof e.settledAt === 'string' ? e.settledAt : null,
     })) : [];
   return {
     id,
@@ -167,7 +171,7 @@ export function canonicalContent(s: AppState): string {
       .map(a => [a.id, a.name, a.createdAt]),
     entries: [...s.entries].sort((a, b) => a.id.localeCompare(b.id))
       .map(e => [e.id, e.amount, e.currency, e.accountId, e.accountName,
-        e.description, e.date, e.createdAt, e.updatedAt, e.createdByUid, e.createdByName]),
+        e.description, e.date, e.createdAt, e.updatedAt, e.createdByUid, e.createdByName, e.settledAt || null]),
     settings: {
       language: s.settings.language, mainCurrency: s.settings.mainCurrency,
       enabledCurrencies: s.settings.enabledCurrencies,
@@ -232,9 +236,22 @@ export function formatMoney(amount: number, code: string): string {
   }).format(amount);
   return /[A-Za-z]$/.test(meta.label) ? `${meta.label} ${num}` : `${meta.label}${num}`;
 }
+export function isSettled(e: Entry): boolean { return !!e.settledAt; }
+/** Totals never count settled （找數） entries. */
+export function settledTotalsByCurrency(entries: Entry[]): [string, number][] {
+  const map = new Map<string, number>();
+  for (const e of entries) {
+    if (!isSettled(e)) continue;
+    map.set(e.currency, (map.get(e.currency) || 0) + e.amount);
+  }
+  return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+}
 export function totalsByCurrency(entries: Entry[]): [string, number][] {
   const map = new Map<string, number>();
-  for (const e of entries) map.set(e.currency, (map.get(e.currency) || 0) + e.amount);
+  for (const e of entries) {
+    if (isSettled(e)) continue;
+    map.set(e.currency, (map.get(e.currency) || 0) + e.amount);
+  }
   return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 }
 export function entryTimeText(e: Entry): string {
@@ -276,11 +293,11 @@ export function buildExportJSON(state: AppState, ledgers: Ledger[], allEntries: 
   }, null, 2);
 }
 export function buildExportCSV(allEntries: Entry[], displayName: (e: Entry) => string): string {
-  const rows: any[][] = [['id', 'date', 'amount', 'currency', 'account', 'description', 'createdAt', 'shared', 'recordedBy']];
+  const rows: any[][] = [['id', 'date', 'amount', 'currency', 'account', 'description', 'createdAt', 'shared', 'recordedBy', 'settledAt']];
   for (const e of [...allEntries].sort((a, b) => a.date.localeCompare(b.date))) {
     rows.push([e.id, e.date, e.amount, e.currency,
       e.accountId ? displayName(e) : '', e.description, e.createdAt || '',
-      e.sharedLedgerId ? 'yes' : '', e.createdByName || '']);
+      e.sharedLedgerId ? 'yes' : '', e.createdByName || '', e.settledAt || '']);
   }
   return rows.map(r => r.map(csvEscape).join(',')).join('\n');
 }
@@ -416,11 +433,12 @@ export function sanitizeEntry(raw: any, accountIdOverride?: string | null,
     date: raw.date, createdAt: raw.createdAt || null, updatedAt: raw.updatedAt || null,
     createdByUid: raw.createdByUid ? String(raw.createdByUid) : null,
     createdByName: typeof raw.createdByName === 'string' ? raw.createdByName : null,
+    settledAt: typeof raw.settledAt === 'string' ? raw.settledAt : null,
   };
 }
 export function entryHash(e: Entry): string {
   const str = JSON.stringify([e.amount, e.currency, e.accountId, e.accountName,
-    e.description, e.date, e.createdAt, e.updatedAt, e.createdByUid, e.createdByName]);
+    e.description, e.date, e.createdAt, e.updatedAt, e.createdByUid, e.createdByName, e.settledAt || null]);
   let h = 0;
   for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
   return String(h);

@@ -18,7 +18,7 @@ import {
   entryTimeText, formatMoney, generateInviteCode, localeOf, minorFactor,
   diffEntries, entryHashMap, mergeRemoteEntries, normalizeInviteCode,
   parseConfigText, parseImportFile, sanitizeEntry, sanitizeLedger,
-  contentHash, decideSync, sanitizeState, stateHash, todayHK, totalsByCurrency, uid,
+  contentHash, decideSync, isSettled, sanitizeState, settledTotalsByCurrency, stateHash, todayHK, totalsByCurrency, uid,
 } from './lib';
 
 /* Muse-version design tokens as Tailwind classes (CSS vars in index.css). */
@@ -52,6 +52,8 @@ interface Ui {
   createSharedChecked: boolean; pendingInvite: string | null; pickerAddOpen: boolean; returnToPicker: boolean;
   deltaText: string; toast: string; updateStage: string;
   draggingAmount: boolean;
+  settleSelectMode: boolean; settleSelected: Set<string>;
+  toastAction: { label: string; onClick: () => void } | null;
 }
 
 export default function App() {
@@ -77,6 +79,7 @@ export default function App() {
     joinCode: '', invites: [], latestInvite: null, createSharedChecked: false,
     pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null, pickerAddOpen: false, returnToPicker: false,
     deltaText: '', toast: '', updateStage: '', draggingAmount: false,
+    settleSelectMode: false, settleSelected: new Set(), toastAction: null,
   });
   const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any;
     entriesUnsub: any; ledgerEntriesUnsubs: Map<string, any>;
@@ -99,10 +102,10 @@ export default function App() {
     if (vars) for (const k in vars) str = str.replace('{' + k + '}', String(vars[k]));
     return str;
   };
-  const toast = (msg: string, ms = 2400) => {
-    ui.toast = msg; bump();
+  const toast = (msg: string, ms = 2400, action?: { label: string; onClick: () => void }) => {
+    ui.toast = msg; ui.toastAction = action || null; bump();
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => { ui.toast = ''; bump(); }, ms);
+    toastTimer.current = setTimeout(() => { ui.toast = ''; ui.toastAction = null; bump(); }, ms);
   };
   const saveMeta = () => localStorage.setItem(LS_META, JSON.stringify(metaRef.current));
   const persistLocal = () => localStorage.setItem(LS_STATE, JSON.stringify(stateRef.current));
@@ -206,14 +209,16 @@ export default function App() {
       if (e.date.startsWith(monthPrefix)) b.month.push(e);
       if (e.date === today) b.today.push(e);
       const st = map.get(e.accountId) || blank();
-      const inMain = convertAmount(e.amount, e.currency, main);
-      st.totalMain += inMain;
-      if (e.date.startsWith(monthPrefix)) {
-        st.monthMain += inMain;
-        const day = parseInt(e.date.slice(8, 10), 10);
-        if (day >= 1 && day <= 31) st.dailyMain[day - 1] += inMain;
+      if (!isSettled(e)) { // settled （找數） never counts in totals/chart
+        const inMain = convertAmount(e.amount, e.currency, main);
+        st.totalMain += inMain;
+        if (e.date.startsWith(monthPrefix)) {
+          st.monthMain += inMain;
+          const day = parseInt(e.date.slice(8, 10), 10);
+          if (day >= 1 && day <= 31) st.dailyMain[day - 1] += inMain;
+        }
+        if (e.date === today) st.todayMain += inMain;
       }
-      if (e.date === today) st.todayMain += inMain;
       const stamp = e.createdAt || e.date;
       if (stamp > st.last) st.last = stamp;
       map.set(e.accountId, st);
@@ -453,6 +458,7 @@ export default function App() {
     accountId: e.accountId, accountName: e.accountName, date: e.date,
     createdAt: e.createdAt, updatedAt: e.updatedAt,
     createdByUid: e.createdByUid, createdByName: e.createdByName,
+    settledAt: e.settledAt || null,
     updatedAtMs: Date.now(),
   });
   const batchWriteEntries = async (
@@ -2101,12 +2107,48 @@ export default function App() {
     bump();
   };
 
+  /* ---------- settle （找數） ---------- */
+  const setSettled = (ids: string[], settle: boolean, announce = true) => {
+    const now = new Date().toISOString();
+    const touchedLedgers = new Set<Ledger>();
+    let personalTouched = false;
+    const changed: string[] = [];
+    for (const id of ids) {
+      const located = locateEntry(id);
+      if (!located || isSettled(located.entry) === settle) continue;
+      located.entry.settledAt = settle ? now : null;
+      located.entry.updatedAt = now;
+      changed.push(id);
+      if (located.ledger) touchedLedgers.add(located.ledger);
+      else personalTouched = true;
+    }
+    if (!changed.length) return;
+    touchedLedgers.forEach(ledger => saveLedger(ledger));
+    if (personalTouched) { persistLocal(); scheduleCloudSave(); }
+    if (announce) {
+      toast(settle ? t('settleDone', { n: changed.length }) : t('unsettleDone'), 6000,
+        { label: t('undo'), onClick: () => setSettled(changed, !settle, false) });
+    }
+    bump();
+  };
+
   const entryRow = (e: Entry) => {
     const editingDesc = ui.editingEntryId === e.id;
     const editingTime = ui.editingTimeId === e.id;
     const editing = editingDesc || editingTime;
+    const settled = isSettled(e);
+    const selecting = ui.settleSelectMode;
+    const checked = ui.settleSelected.has(e.id);
     return (
-      <div key={e.id} className="flex items-center gap-2.5 bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-3 my-2">
+      <div key={e.id} className={`flex items-center gap-2.5 bg-[var(--surface)] border rounded-2xl p-3 my-2 ${checked ? 'border-[var(--accent)]' : 'border-[var(--border)]'} ${settled ? 'opacity-60' : ''}`}>
+        {selecting && !settled && (
+          <button type="button" role="checkbox" aria-checked={checked} aria-label={t('settle')}
+            className={`w-7 h-7 shrink-0 rounded-full border-2 grid place-items-center text-sm font-bold ${checked ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--on-accent)]' : 'border-[var(--border)] text-transparent'}`}
+            onClick={() => {
+              if (checked) ui.settleSelected.delete(e.id); else ui.settleSelected.add(e.id);
+              bump();
+            }}>✓</button>
+        )}
         <div className="flex-1 min-w-0">
           {editingDesc ? (
             <form className="flex gap-1.5 w-full" onSubmit={ev => {
@@ -2130,7 +2172,7 @@ export default function App() {
                 onClick={() => { ui.editingEntryId = null; bump(); }}>{t('cancel')}</button>
             </form>
           ) : (
-            <div className={`text-base font-medium break-words ${e.description ? '' : 'text-[var(--dim)] font-semibold'}`}
+            <div className={`text-base font-medium break-words ${e.description ? '' : 'text-[var(--dim)] font-semibold'} ${settled ? 'line-through' : ''}`}
               onClick={() => { ui.editingEntryId = e.id; ui.editingAmountId = null; ui.editingTimeId = null; bump(); }}>
               {e.description || t('addDesc')}
             </div>
@@ -2167,6 +2209,18 @@ export default function App() {
             <button type="button" title={t('splitTitle')}
               className="border border-[var(--border)] bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]"
               onClick={() => openSplit(e)}>{t('split')}</button>
+            {settled ? (
+              <>
+                <span className="bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]">{t('settled')}</span>
+                <button type="button"
+                  className="border border-[var(--border)] bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]"
+                  onClick={() => setSettled([e.id], false)}>{t('unsettle')}</button>
+              </>
+            ) : (
+              <button type="button"
+                className="border border-[var(--border)] bg-[var(--surface-2)] rounded-full px-2.5 py-1 text-xs font-semibold text-[var(--dim)]"
+                onClick={() => setSettled([e.id], true)}>{t('settle')}</button>
+            )}
             <span className="text-[var(--dim)] text-sm">
               <button type="button" title={t('editTime')}
                 className="border-0 bg-transparent p-0 text-[var(--dim)] text-sm tabular-nums"
@@ -2204,7 +2258,7 @@ export default function App() {
           </form>
         ) : (
           <button type="button" title={t('editAmount')}
-            className="text-base font-semibold tabular-nums whitespace-nowrap border-0 bg-transparent px-0.5 py-1.5"
+            className={`text-base font-semibold tabular-nums whitespace-nowrap border-0 bg-transparent px-0.5 py-1.5 ${settled ? 'line-through text-[var(--dim)]' : ''}`}
             onClick={() => { ui.editingAmountId = e.id; ui.editingEntryId = null; ui.editingTimeId = null; bump(); }}>
             {formatMoney(e.amount, e.currency)}
           </button>
@@ -2236,16 +2290,56 @@ export default function App() {
 
   const listArea = (scopeEntries: Entry[], grouped: boolean) => {
     const filtered = applyFilters(scopeEntries);
-    const totals = totalsByCurrency(filtered);
+    const totals = totalsByCurrency(filtered); // settled excluded
+    const settledTotals = settledTotalsByCurrency(filtered);
+    const unsettledVisible = filtered.filter(e => !isSettled(e));
+    const selectedVisible = unsettledVisible.filter(e => ui.settleSelected.has(e.id));
+    const exitSelectMode = () => { ui.settleSelectMode = false; ui.settleSelected.clear(); };
     const head = (
       <>
         <div className="flex items-center justify-between mt-2.5">
           <span className="text-[var(--dim)] text-sm">{t('summaryCount', { n: filtered.length })}</span>
+          {unsettledVisible.length > 0 && (
+            <button type="button" className={C.linkBtn} onClick={() => {
+              if (ui.settleSelectMode) exitSelectMode(); else ui.settleSelectMode = true;
+              bump();
+            }}>{ui.settleSelectMode ? t('done') : t('settleSelect')}</button>
+          )}
         </div>
+        {ui.settleSelectMode && (
+          <div className="flex items-center gap-2 flex-wrap bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-3.5 py-2.5 my-2">
+            <button type="button" className={C.linkBtn} onClick={() => {
+              const allSelected = selectedVisible.length === unsettledVisible.length;
+              unsettledVisible.forEach(e => allSelected
+                ? ui.settleSelected.delete(e.id) : ui.settleSelected.add(e.id));
+              bump();
+            }}>{t('settleSelectAll')}</button>
+            <span className="text-sm text-[var(--dim)] tabular-nums">
+              {t('settleSelected', { n: selectedVisible.length })}
+              {selectedVisible.length > 0 && ' · ' + totalsByCurrency(selectedVisible)
+                .map(([c, amt]) => formatMoney(amt, c)).join(' · ')}
+            </span>
+            <span className="flex-1" />
+            <button type="button" disabled={!selectedVisible.length}
+              className={`border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-4 py-1.5 text-sm font-semibold ${selectedVisible.length ? '' : 'opacity-40'}`}
+              onClick={() => {
+                const ids = selectedVisible.map(e => e.id);
+                exitSelectMode();
+                setSettled(ids, true);
+              }}>{t('settle')}</button>
+            <button type="button" className={C.linkBtn}
+              onClick={() => { exitSelectMode(); bump(); }}>{t('cancel')}</button>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2 my-2">
           {totals.map(([c, amt]) => (
             <span key={c} className="bg-[var(--accent-soft)] text-[var(--accent)] rounded-full px-3.5 py-1.5 font-bold tabular-nums">
               {formatMoney(amt, c)}
+            </span>
+          ))}
+          {settledTotals.map(([c, amt]) => (
+            <span key={'settled-' + c} className="bg-[var(--surface-2)] text-[var(--dim)] rounded-full px-3.5 py-1.5 font-semibold tabular-nums line-through">
+              {t('settledTotal')} {formatMoney(amt, c)}
             </span>
           ))}
         </div>
@@ -2347,7 +2441,7 @@ export default function App() {
     const dayEntries = allEntries().filter(e => e.date === day);
     const totals = totalsByCurrency(dayEntries);
     const byAcc = new Map<string, { name: string; entries: Entry[] }>();
-    for (const e of dayEntries) {
+    for (const e of dayEntries.filter(x => !isSettled(x))) {
       const key = e.accountId || '__none__';
       if (!byAcc.has(key)) byAcc.set(key, { name: accountDisplayName(e), entries: [] });
       byAcc.get(key)!.entries.push(e);
@@ -2397,7 +2491,9 @@ export default function App() {
           <div className="text-sm text-[var(--dim)]">{t('dayTotal')}</div>
           {totals.length ? totals.map(([c, amt]) => (
             <div key={c} className="text-3xl font-bold tabular-nums">{formatMoney(amt, c)}</div>
-          )) : <div className="text-[var(--dim)]">{t('noRecords')}</div>}
+          )) : dayEntries.length
+            ? <div className="text-3xl font-bold tabular-nums">{formatMoney(0, state.settings.mainCurrency)}</div>
+            : <div className="text-[var(--dim)]">{t('noRecords')}</div>}
           {byAcc.size > 0 && (
             <div className="text-left mt-3">
               <h3 className="text-sm font-semibold mt-3.5 mb-2">{t('byAccount')}</h3>
@@ -3213,6 +3309,7 @@ export default function App() {
             createdAt: orig.createdAt, updatedAt: now,
             createdByUid: ui.cloudUser ? ui.cloudUser.uid : orig.createdByUid,
             createdByName: ui.cloudUser ? myDisplayName() : orig.createdByName,
+            settledAt: orig.settledAt || null, // split parts inherit settled state
           };
           if (target && target.shared) {
             const ledger = findLedger(target.ledgerId!);
@@ -3359,8 +3456,14 @@ export default function App() {
         : entryPage()}
       {modalView()}
       <div role="status" aria-live="polite"
-        className={`fixed left-1/2 bottom-[calc(96px+env(safe-area-inset-bottom))] z-[100] pointer-events-none bg-[var(--text)] text-[var(--bg)] rounded-full px-4.5 py-2.5 font-semibold text-sm transition-all max-w-[90vw] text-center ${ui.toast ? 'opacity-100 -translate-x-1/2 translate-y-0' : 'opacity-0 -translate-x-1/2 translate-y-4'}`}>
-        {ui.toast}
+        className={`fixed left-1/2 bottom-[calc(96px+env(safe-area-inset-bottom))] z-[100] ${ui.toastAction ? 'pointer-events-auto' : 'pointer-events-none'} bg-[var(--text)] text-[var(--bg)] rounded-full px-4.5 py-2.5 font-semibold text-sm transition-all max-w-[90vw] text-center flex items-center gap-3 ${ui.toast ? 'opacity-100 -translate-x-1/2 translate-y-0' : 'opacity-0 -translate-x-1/2 translate-y-4'}`}>
+        <span>{ui.toast}</span>
+        {ui.toastAction && (
+          <button type="button" className="border-0 bg-transparent text-[var(--bg)] font-bold underline underline-offset-2 p-0 shrink-0"
+            onClick={() => { const a = ui.toastAction; ui.toast = ''; ui.toastAction = null; bump(); a?.onClick(); }}>
+            {ui.toastAction.label}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -75,3 +75,17 @@ assert.equal(decideSync(cloudChanged,JSON.parse(JSON.stringify(cloudChanged)),ba
 // no baseline + genuine difference -> prompt (first-login protection)
 assert.equal(decideSync(baseState(),cloudChanged,null),'conflict');
 console.log('sync-decision tests passed');
+
+// --- settle （找數）: totals exclude settled, hash changes (mirrors src/lib.ts) ---
+const isSettled=e=>!!e.settledAt;
+function totalsByCurrency(entries){const map=new Map();for(const e of entries){if(isSettled(e))continue;map.set(e.currency,(map.get(e.currency)||0)+e.amount);}return[...map.entries()].sort((a,b)=>a[0].localeCompare(b[0]));}
+function settledTotalsByCurrency(entries){const map=new Map();for(const e of entries){if(!isSettled(e))continue;map.set(e.currency,(map.get(e.currency)||0)+e.amount);}return[...map.entries()].sort((a,b)=>a[0].localeCompare(b[0]));}
+const settledEntry={...mk('s',30),settledAt:'2026-12-21T10:00:00.000Z'};
+assert.deepEqual(totalsByCurrency([mk('a',10),settledEntry,{...mk('j',500),currency:'JPY'}]),[['HKD',10],['JPY',500]]);
+assert.deepEqual(settledTotalsByCurrency([mk('a',10),settledEntry]),[['HKD',30]]);
+assert.deepEqual(totalsByCurrency([settledEntry]),[]);
+// settling changes entry hash so diff syncs it; unsettling changes it back
+const hashWithSettled=e=>JSON.stringify([e.amount,e.currency,e.accountId,e.accountName,e.description,e.date,e.createdAt,e.updatedAt,e.createdByUid,e.createdByName,e.settledAt||null]);
+assert.notEqual(hashWithSettled(mk('a',10)),hashWithSettled({...mk('a',10),settledAt:'2026-12-21T10:00:00.000Z'}));
+assert.equal(hashWithSettled(mk('a',10)),hashWithSettled({...mk('a',10),settledAt:null}));
+console.log('settle tests passed');
