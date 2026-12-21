@@ -1278,6 +1278,7 @@ export default function App() {
 
   const dragRef = useRef<any>(null);
   const ghostRef = useRef<HTMLDivElement | null>(null);
+  const hoverTileRef = useRef<HTMLElement | null>(null);
   const dragHandlers = (kind: string) => ({
     onPointerDown: (e: React.PointerEvent) => {
       if (kind !== 'save' && (e.target as HTMLElement).closest('button')) return;
@@ -1302,8 +1303,6 @@ export default function App() {
         ghostRef.current.style.left = e.clientX + 'px';
         ghostRef.current.style.top = e.clientY + 'px';
         ghostRef.current.style.transform = 'translate(-50%,-130%)';
-        document.querySelectorAll('[data-account-tile]').forEach(el =>
-          (el as HTMLElement).classList.remove('account-drop-hover'));
         // Edge auto-scroll the horizontal account row while dragging over it.
         document.querySelectorAll('[data-account-scroll]').forEach(el => {
           const r = (el as HTMLElement).getBoundingClientRect();
@@ -1314,7 +1313,14 @@ export default function App() {
         });
         const under = document.elementFromPoint(e.clientX, e.clientY);
         const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
-        if (tile) tile.classList.add('account-drop-hover');
+        // Only touch classes when the hover target actually changes;
+        // removing/re-adding every move restarted the colour transition
+        // and flashed white before the highlight settled.
+        if (hoverTileRef.current !== tile) {
+          hoverTileRef.current?.classList.remove('account-drop-hover');
+          hoverTileRef.current = tile || null;
+          tile?.classList.add('account-drop-hover');
+        }
         e.preventDefault();
       }
     },
@@ -1329,6 +1335,7 @@ export default function App() {
         if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
         document.querySelectorAll('[data-account-tile]').forEach(el =>
           (el as HTMLElement).classList.remove('account-drop-hover'));
+        hoverTileRef.current = null;
         if (tile) saveEntry(tile.dataset.accountTile || null);
       }
       // plain tap on amount: the overlaid input already focused natively
@@ -1338,11 +1345,49 @@ export default function App() {
       if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
       document.querySelectorAll('[data-account-tile]').forEach(el =>
         (el as HTMLElement).classList.remove('account-drop-hover'));
+      hoverTileRef.current = null;
     },
   });
 
   const longPressRef = useRef<any>(null);
   const reorderRef = useRef<any>(null);
+  const activateReorder = (r: any) => {
+    r.active = true;
+    ui.suppressClickUntil = Date.now() + 600;
+    if (navigator.vibrate) navigator.vibrate(15);
+    try { r.el.setPointerCapture(r.pointerId); } catch { /* noop */ }
+    r.el.style.touchAction = 'none';
+    r.el.style.position = 'relative';
+    r.el.style.zIndex = '5';
+    r.el.style.transition = 'none';
+    r.el.style.transform = 'scale(1.03)';
+    r.el.style.boxShadow = 'var(--shadow)';
+    if (r.scrollEl) {
+      r.scrollEl.style.scrollSnapType = 'none';
+      (r.scrollEl.querySelectorAll('[data-account-tile]') as NodeListOf<HTMLElement>)
+        .forEach(c => { if (c !== r.el) c.style.transition = 'transform .18s ease'; });
+    }
+  };
+  const beginReorder = (acc: AccountView, el: HTMLElement,
+    e: React.PointerEvent, pickerIds: string[], immediate = false) => {
+    const scrollEl = el.closest('[data-account-scroll]') as HTMLElement | null;
+    const vertical = !!scrollEl?.hasAttribute('data-account-vertical');
+    reorderRef.current = {
+      id: acc.id, el, scrollEl, vertical, pointerId: e.pointerId,
+      startX: e.clientX, startY: e.clientY, active: false,
+      ids: [...pickerIds], from: pickerIds.indexOf(acc.id),
+      to: pickerIds.indexOf(acc.id),
+      startScroll: scrollEl ? (vertical ? scrollEl.scrollTop : scrollEl.scrollLeft) : 0,
+    };
+    if (immediate) activateReorder(reorderRef.current);
+    else {
+      clearTimeout(longPressRef.current);
+      longPressRef.current = setTimeout(() => {
+        const r = reorderRef.current;
+        if (r && r.id === acc.id && !r.active) activateReorder(r);
+      }, 450);
+    }
+  };
   // Entry page: long-press opens account menu.
   // Picker popup: long-press lifts the card to drag-reorder (menu via ⋯).
   const tileHandlers = (acc: AccountView, onTap?: () => void,
@@ -1353,31 +1398,7 @@ export default function App() {
       const startX = e.clientX, startY = e.clientY;
       clearTimeout(longPressRef.current);
       if (pickerIds) {
-        const scrollEl = el.closest('[data-account-scroll]') as HTMLElement | null;
-        reorderRef.current = {
-          id: acc.id, el, scrollEl, startX, startY, active: false,
-          ids: [...pickerIds], from: pickerIds.indexOf(acc.id), to: pickerIds.indexOf(acc.id),
-          startScroll: scrollEl ? scrollEl.scrollLeft : 0,
-        };
-        longPressRef.current = setTimeout(() => {
-          const r = reorderRef.current;
-          if (!r || r.id !== acc.id) return;
-          r.active = true;
-          ui.suppressClickUntil = Date.now() + 600;
-          if (navigator.vibrate) navigator.vibrate(15);
-          try { el.setPointerCapture(e.pointerId); } catch { /* noop */ }
-          el.style.touchAction = 'none';
-          el.style.position = 'relative';
-          el.style.zIndex = '5';
-          el.style.transition = 'none';
-          el.style.transform = 'scale(1.05)';
-          el.style.boxShadow = 'var(--shadow)';
-          if (scrollEl) {
-            scrollEl.style.scrollSnapType = 'none';
-            (scrollEl.querySelectorAll('[data-account-tile]') as NodeListOf<HTMLElement>)
-              .forEach(c => { if (c !== el) c.style.transition = 'transform .18s ease'; });
-          }
-        }, 450);
+        beginReorder(acc, el, e, pickerIds);
       } else {
         longPressRef.current = setTimeout(() => {
           ui.suppressClickUntil = Date.now() + 400;
@@ -1393,27 +1414,37 @@ export default function App() {
       if (r && r.id === acc.id && r.active) {
         e.preventDefault();
         const scrollEl = r.scrollEl as HTMLElement | null;
+        const v = !!r.vertical;
         if (scrollEl) {
           const rect = scrollEl.getBoundingClientRect();
-          if (e.clientX < rect.left + 48) scrollEl.scrollLeft -= 12;
-          else if (e.clientX > rect.right - 48) scrollEl.scrollLeft += 12;
+          if (v) {
+            if (e.clientY < rect.top + 48) scrollEl.scrollTop -= 12;
+            else if (e.clientY > rect.bottom - 48) scrollEl.scrollTop += 12;
+          } else {
+            if (e.clientX < rect.left + 48) scrollEl.scrollLeft -= 12;
+            else if (e.clientX > rect.right - 48) scrollEl.scrollLeft += 12;
+          }
         }
-        const dx = (e.clientX - r.startX) +
-          ((scrollEl ? scrollEl.scrollLeft : 0) - r.startScroll);
-        r.el.style.transform = `translateX(${dx}px) scale(1.05)`;
+        const d = (v ? e.clientY - r.startY : e.clientX - r.startX) +
+          ((scrollEl ? (v ? scrollEl.scrollTop : scrollEl.scrollLeft) : 0) - r.startScroll);
+        r.el.style.transform = v
+          ? `translateY(${d}px) scale(1.03)` : `translateX(${d}px) scale(1.05)`;
         const cards = scrollEl
           ? [...scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[] : [];
         const step = cards.length > 1
-          ? Math.abs(cards[1].offsetLeft - cards[0].offsetLeft) : r.el.offsetWidth + 10;
+          ? Math.abs(v ? cards[1].offsetTop - cards[0].offsetTop
+            : cards[1].offsetLeft - cards[0].offsetLeft)
+          : (v ? r.el.offsetHeight : r.el.offsetWidth) + 10;
         const to = Math.max(0, Math.min(r.ids.length - 1,
-          r.from + Math.round(dx / step)));
+          r.from + Math.round(d / step)));
         r.to = to;
         cards.forEach((c, j) => {
           if (c === r.el) return;
           let shift = 0;
           if (r.from < to && j > r.from && j <= to) shift = -step;
           else if (r.from > to && j < r.from && j >= to) shift = step;
-          c.style.transform = shift ? `translateX(${shift}px)` : '';
+          c.style.transform = shift
+            ? (v ? `translateY(${shift}px)` : `translateX(${shift}px)`) : '';
         });
         return;
       }
@@ -1456,6 +1487,57 @@ export default function App() {
     },
   });
 
+  /* Mini daily bar chart (vertical bars, one per day this month),
+     shared scale across accounts via st.heatMax. */
+  const miniChart = (st: AccStats, selected: boolean, compact = false) => {
+    const today = todayHK();
+    const month = parseInt(today.slice(5, 7), 10);
+    const year = parseInt(today.slice(0, 4), 10);
+    const todayDay = parseInt(today.slice(8, 10), 10);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const lang = state.settings.language;
+    const monthLabel = lang === 'en'
+      ? new Date(year, month - 1, 1).toLocaleDateString('en', { month: 'short' })
+      : `${month}月`;
+    const fill = selected ? 'var(--on-accent)' : 'var(--accent)';
+    const dimCls = selected ? 'opacity-80' : 'text-[var(--dim)]';
+    return (
+      <div className="overflow-hidden">
+        {!compact && (
+          <div className={`flex items-baseline justify-between text-[10px] leading-tight mb-1 ${dimCls}`}>
+            <span className="font-semibold">{monthLabel}</span>
+            <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
+          </div>
+        )}
+        <div className={`flex items-end gap-[1.5px] ${compact ? 'h-9' : 'h-11'} overflow-hidden border-b ${selected ? 'border-[var(--on-accent)]/40' : 'border-[var(--border)]'}`}
+          aria-hidden="true">
+          {Array.from({ length: daysInMonth }, (_, i) => {
+            const day = i + 1;
+            const amt = st.dailyMain[i] || 0;
+            const ratio = st.heatMax > 0 ? amt / st.heatMax : 0;
+            const future = day > todayDay;
+            return (
+              <div key={day} className="flex-1 min-w-0 rounded-t-[2px]"
+                title={`${month}/${day}: ${formatMoney(amt, state.settings.mainCurrency)}`}
+                style={{
+                  height: future || amt <= 0 ? '3px'
+                    : `${Math.max(8, Math.min(100, ratio * 100))}%`,
+                  background: fill,
+                  opacity: future ? 0.12 : amt <= 0 ? 0.18
+                    : day === todayDay ? 1 : 0.72,
+                }} />
+            );
+          })}
+        </div>
+        {!compact && (
+          <div className={`flex justify-between text-[9px] leading-tight mt-1 ${dimCls}`}>
+            <span>1</span><span>{todayDay}</span><span>{daysInMonth}</span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   /* Vertical (portrait) account card: name, 今日/今個月/總數 stacked,
      vertical bar-chart preview at the bottom. */
   const accountCard = (acc: AccountView, stats: Map<string, AccStats>,
@@ -1476,7 +1558,7 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`snap-start shrink-0 w-[150px] h-[268px] flex flex-col overflow-hidden border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer transition-colors ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`snap-start shrink-0 w-[150px] h-[268px] flex flex-col overflow-hidden border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, opts?.inPicker ? () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
@@ -1516,55 +1598,63 @@ export default function App() {
             </div>
           ))}
         </div>
-        <div className="mt-auto pt-2.5 overflow-hidden">
-          {(() => {
-            // Mini daily bar chart for this month: one vertical bar per
-            // day, height = that day's spend for this account, on ONE
-            // shared scale (st.heatMax = biggest account-day this month,
-            // main-currency converted) so bars compare across accounts.
-            const today = todayHK();
-            const month = parseInt(today.slice(5, 7), 10);
-            const year = parseInt(today.slice(0, 4), 10);
-            const todayDay = parseInt(today.slice(8, 10), 10);
-            const daysInMonth = new Date(year, month, 0).getDate();
-            const lang = state.settings.language;
-            const monthLabel = lang === 'en'
-              ? new Date(year, month - 1, 1).toLocaleDateString('en', { month: 'short' })
-              : `${month}月`;
-            const fill = selected ? 'var(--on-accent)' : 'var(--accent)';
-            return (
-              <>
-                <div className={`flex items-baseline justify-between text-[10px] leading-tight mb-1 ${dimCls}`}>
-                  <span className="font-semibold">{monthLabel}</span>
-                  <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
-                </div>
-                <div className="flex items-end gap-[1.5px] h-11 overflow-hidden border-b border-[var(--border)]"
-                  aria-hidden="true">
-                  {Array.from({ length: daysInMonth }, (_, i) => {
-                    const day = i + 1;
-                    const amt = st.dailyMain[i] || 0;
-                    const ratio = st.heatMax > 0 ? amt / st.heatMax : 0;
-                    const future = day > todayDay;
-                    return (
-                      <div key={day} className="flex-1 min-w-0 rounded-t-[2px]"
-                        title={`${month}/${day}: ${formatMoney(amt, state.settings.mainCurrency)}`}
-                        style={{
-                          height: future || amt <= 0 ? '3px'
-                            : `${Math.max(8, Math.min(100, ratio * 100))}%`,
-                          background: fill,
-                          opacity: future ? 0.12 : amt <= 0 ? 0.18
-                            : day === todayDay ? 1 : 0.72,
-                        }} />
-                    );
-                  })}
-                </div>
-                <div className={`flex justify-between text-[9px] leading-tight mt-1 ${dimCls}`}>
-                  <span>1</span><span>{todayDay}</span><span>{daysInMonth}</span>
-                </div>
-              </>
-            );
-          })()}
+        <div className="mt-auto pt-2.5 overflow-hidden">{miniChart(st, selected)}</div>
+      </div>
+    );
+  };
+  /* Picker popup row: one account per row, vertical mini bars kept. */
+  const accountRow = (acc: AccountView, stats: Map<string, AccStats>,
+    pickerIds: string[]) => {
+    const st = stats.get(acc.id) || emptyStats();
+    const selected = ui.selectedAccountId === acc.id;
+    const fav = isFav(acc.id);
+    const dimCls = selected ? 'opacity-80' : 'text-[var(--dim)]';
+    const stop = {
+      onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+      onClick: (e: React.MouseEvent) => e.stopPropagation(),
+    };
+    return (
+      <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
+        aria-label={acc.name}
+        className={`flex items-center gap-2.5 border rounded-2xl px-3 py-2.5 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        {...tileHandlers(acc, () => {
+          ui.selectedAccountId = acc.id;
+          ui.modal = null;
+          bump();
+        }, pickerIds)}>
+        <button type="button" aria-label={t('sortCustom')}
+          className={`shrink-0 w-7 self-stretch rounded-lg border-0 bg-transparent text-base leading-none touch-none cursor-grab ${dimCls}`}
+          onPointerDown={e => {
+            e.stopPropagation();
+            const rowEl = (e.currentTarget as HTMLElement)
+              .closest('[data-account-tile]') as HTMLElement;
+            if (rowEl) beginReorder(acc, rowEl, e, pickerIds, true);
+          }}
+          onClick={e => e.stopPropagation()}>⠿</button>
+        <div className="flex-1 min-w-0">
+          <div className="text-base font-semibold truncate leading-snug">
+            {acc.shared ? '👥 ' : ''}{acc.name}
+          </div>
+          <div className={`text-xs tabular-nums leading-snug ${dimCls}`}>
+            {t('today')} {formatTotals(st.today)} · {t('thisMonth')} {formatTotals(st.month)} · {t('totalAll')} {formatTotals(st.total)}
+          </div>
         </div>
+        <div className="w-24 shrink-0">{miniChart(st, selected, true)}</div>
+        <span className="flex items-center shrink-0 -mr-1.5">
+          <button type="button" aria-label={t('favourite')} aria-pressed={fav} {...stop}
+            className={`w-8 h-8 rounded-full border-0 bg-transparent text-lg leading-none ${fav ? (selected ? 'text-[var(--on-accent)]' : 'text-[var(--accent)]') : (selected ? 'opacity-60 text-[var(--on-accent)]' : 'text-[var(--dim)]')}`}
+            onClick={e => { e.stopPropagation(); setAccPref(acc.id, { fav: !fav }); }}>
+            {fav ? '★' : '☆'}
+          </button>
+          <button type="button" aria-label={t('accountMenu')} {...stop}
+            className={`w-8 h-8 rounded-full border-0 bg-transparent text-lg leading-none ${selected ? 'text-[var(--on-accent)]' : 'text-[var(--dim)]'}`}
+            onClick={e => {
+              e.stopPropagation();
+              ui.returnToPicker = true;
+              ui.modal = { type: 'account-menu', accountId: acc.id };
+              bump();
+            }}>⋯</button>
+        </span>
       </div>
     );
   };
@@ -1683,14 +1773,16 @@ export default function App() {
               className={`w-9 h-11 rounded-full border border-[var(--border)] bg-[var(--surface)] text-[17px] leading-none ${ui.amountMinor > 0 ? 'visible' : 'invisible'}`}
               onClick={() => { ui.amountMinor = 0; ui.amountText = null; bump(); }}>×</button>
           </div>
-          <div role="slider" aria-label={t('sliderHint')}
+          <div role="slider" aria-label={t('amount')}
             className="shrink-0 w-12 h-32 rounded-full border border-[var(--border)] bg-[var(--surface)] flex flex-col items-center justify-between py-2.5 text-[28px] font-light text-[var(--dim)] touch-none select-none active:bg-[var(--accent)] active:text-[var(--on-accent)]"
             onPointerDown={onSliderDown} onPointerMove={onSliderMove}
             onPointerUp={onSliderUp} onPointerCancel={onSliderUp}>
             <svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg><svg className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </div>
         </div>
-        <div className={`text-center text-sm mt-1 min-h-10 ${ui.deltaText ? 'text-[var(--accent)] font-bold' : 'text-[var(--dim)]'}`}>{ui.deltaText || t('sliderHint')}</div>
+        {ui.deltaText && (
+          <div className="text-center text-sm mt-1 text-[var(--accent)] font-bold">{ui.deltaText}</div>
+        )}
         <input type="text" placeholder={t('descPlaceholder')} autoComplete="off"
           className="w-full mt-4 border border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-base text-left outline-none focus:border-[var(--accent)]"
           value={ui.description}
@@ -1710,12 +1802,12 @@ export default function App() {
           const favs = sortedAccounts(allAccounts().filter(a => isFav(a.id)), stats);
           return (
             <>
-              <div className="flex items-center justify-between mt-5 mb-2">
+              <div className="flex items-center gap-2 mt-5 mb-2">
                 <span className="text-base font-semibold">{t('accounts')}</span>
-                <button type="button"
-                  className="border border-[var(--border)] bg-[var(--surface)] rounded-full px-3.5 py-1.5 text-sm font-semibold"
+                <button type="button" aria-label={t('allAccounts')}
+                  className="border border-[var(--border)] bg-[var(--surface)] rounded-full px-3.5 py-1.5 text-sm font-semibold max-w-[60%] truncate"
                   onClick={() => { ui.modal = { type: 'account-picker' }; bump(); }}>
-                  {t('allAccounts')} ▾
+                  {selectedAcc ? `${selectedAcc.shared ? '👥 ' : ''}${selectedAcc.name}` : t('uncategorized')} ▾
                 </button>
               </div>
               {favs.length === 0 && (
@@ -2526,18 +2618,16 @@ export default function App() {
                 }}>{label}</button>
             ))}
           </div>
-          <div>
-            {accountScrollRow(
-              <>
-                {list.map(acc => accountCard(acc, stats, { inPicker: true, pickerIds: list.map(a => a.id) }))}
-                {!ui.pickerAddOpen && (
-                  <button type="button"
-                    className="snap-start shrink-0 w-[150px] h-[268px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
-                    onClick={() => { ui.pickerAddOpen = true; bump(); }}>
-                    {t('addAccount')}
-                  </button>
-                )}
-              </>, true)}
+          <div data-account-scroll data-account-vertical
+            className="flex flex-col gap-2 overflow-y-auto max-h-[52dvh] px-1.5 py-2.5 -mx-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {list.map(acc => accountRow(acc, stats, list.map(a => a.id)))}
+            {!ui.pickerAddOpen && (
+              <button type="button"
+                className="shrink-0 border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3.5 text-[var(--dim)] font-semibold text-left"
+                onClick={() => { ui.pickerAddOpen = true; bump(); }}>
+                {t('addAccount')}
+              </button>
+            )}
           </div>
           {ui.pickerAddOpen && (
             <form className="mt-1 border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"
@@ -2580,10 +2670,10 @@ export default function App() {
           )}
           <p className="text-xs text-[var(--dim)] mt-2">
             {state.settings.language === 'en'
-              ? 'Tap a card to choose · ★ shows on the entry page · long-press and drag to reorder · ⋯ to rename / delete / share'
+              ? 'Tap a row to choose · ★ shows on the entry page · drag ⠿ to reorder · ⋯ to rename / delete / share'
               : state.settings.language === 'ja'
-              ? 'カードをタップで選択 · ★ は記録ページに表示 · 長押しドラッグで並び替え · ⋯ で名前変更・削除・共有'
-              : '撳卡揀帳戶 · ★ 會喺記帳頁顯示 · 長按拖放排序 · ⋯ 改名／刪除／分享'}
+              ? '行をタップで選択 · ★ は記録ページに表示 · ⠿ をドラッグで並び替え · ⋯ で名前変更・削除・共有'
+              : '撳行揀帳戶 · ★ 會喺記帳頁顯示 · 拖 ⠿ 排序 · ⋯ 改名／刪除／分享'}
           </p>
         </>);
     }

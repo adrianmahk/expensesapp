@@ -64,6 +64,9 @@ button:disabled { opacity: .35; cursor: default; }
 
 /* Drag amount onto account card: highlight the whole card background. */
 .account-drop-hover {
+  /* No background/color transition: transitioning from the white card
+     while text already flipped to on-accent flashed white-on-white. */
+  transition: transform .12s ease, box-shadow .12s ease;
   background: var(--accent) !important;
   border-color: var(--accent) !important;
   color: var(--on-accent) !important;
