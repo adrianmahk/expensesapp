@@ -1535,7 +1535,7 @@ export default function App() {
             <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
           </div>
         )}
-        <div className={`flex items-end gap-[1.5px] ${compact ? 'h-9' : 'h-11'} overflow-hidden border-b ${selected ? 'border-[var(--on-accent)]/40' : 'border-[var(--border)]'}`}
+        <div className={`flex items-end ${compact ? 'h-9 justify-between' : 'h-11 gap-[1.5px]'} overflow-hidden border-b ${selected ? 'border-[var(--on-accent)]/40' : 'border-[var(--border)]'}`}
           aria-hidden="true">
           {Array.from({ length: daysInMonth }, (_, i) => {
             const day = i + 1;
@@ -1543,9 +1543,12 @@ export default function App() {
             const ratio = st.heatMax > 0 ? amt / st.heatMax : 0;
             const future = day > todayDay;
             return (
-              <div key={day} className="flex-1 min-w-0 rounded-t-[2px]"
+              <div key={day} className={`${compact ? 'shrink-0' : 'flex-1 min-w-0'} rounded-t-[2px]`}
                 title={`${month}/${day}: ${formatMoney(amt, state.settings.mainCurrency)}`}
                 style={{
+                  // Row chart bars match entry-card bar width (~2.5px:
+                  // 122px inner / 31 days); gaps absorb the rest.
+                  ...(compact ? { width: '2.5px' } : {}),
                   height: future || amt <= 0 ? '3px'
                     : `${Math.max(8, Math.min(100, ratio * 100))}%`,
                   background: fill,
@@ -1664,7 +1667,10 @@ export default function App() {
           </div>
           {totalsLines(st, dimCls, 'text-xs')}
         </div>
-        <div className="absolute left-3 right-3 bottom-1 opacity-70 pointer-events-none">
+        {/* Chart narrowed to the empty middle column between the
+            今日/本月/總額 labels (left) and amounts (right), anchored
+            to the bottom above the border. */}
+        <div className="absolute left-[84px] right-[168px] bottom-1 opacity-70 pointer-events-none">
           {miniChart(st, selected, true)}
         </div>
         <span className="relative z-[1] flex items-center shrink-0 -mr-1.5">
@@ -1826,7 +1832,10 @@ export default function App() {
 
         {(() => {
           const stats = accountStats(entriesAll);
-          const favs = sortedAccounts(allAccounts().filter(a => isFav(a.id)), stats);
+          // Favourites, plus the selected account even if not favourite
+          // (so the selection stays visible; it drops out on deselect).
+          const favs = sortedAccounts(allAccounts().filter(
+            a => isFav(a.id) || a.id === ui.selectedAccountId), stats);
           return (
             <>
               <div className="flex items-center gap-2 mt-5 mb-2">
