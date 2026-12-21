@@ -1643,14 +1643,14 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`shrink-0 min-h-[104px] flex items-center gap-2.5 border rounded-2xl px-3 py-3 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`relative shrink-0 min-h-[104px] flex items-center gap-2.5 border rounded-2xl px-3 pt-3 pb-5 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
           bump();
         }, pickerIds)}>
         <button type="button" aria-label={t('sortCustom')}
-          className={`shrink-0 w-7 self-stretch rounded-lg border-0 bg-transparent text-base leading-none touch-none cursor-grab ${dimCls}`}
+          className={`relative z-[1] shrink-0 w-7 self-stretch rounded-lg border-0 bg-transparent text-base leading-none touch-none cursor-grab ${dimCls}`}
           onPointerDown={e => {
             e.stopPropagation();
             const rowEl = (e.currentTarget as HTMLElement)
@@ -1658,14 +1658,16 @@ export default function App() {
             if (rowEl) beginReorder(acc, rowEl, e, pickerIds, true);
           }}
           onClick={e => e.stopPropagation()}>⠿</button>
-        <div className="flex-1 min-w-0">
+        <div className="relative z-[1] flex-1 min-w-0">
           <div className="text-base font-semibold truncate leading-snug mb-1">
             {acc.shared ? '👥 ' : ''}{acc.name}
           </div>
           {totalsLines(st, dimCls, 'text-xs')}
         </div>
-        <div className="w-24 shrink-0">{miniChart(st, selected, true)}</div>
-        <span className="flex items-center shrink-0 -mr-1.5">
+        <div className="absolute left-3 right-3 bottom-1 opacity-70 pointer-events-none">
+          {miniChart(st, selected, true)}
+        </div>
+        <span className="relative z-[1] flex items-center shrink-0 -mr-1.5">
           <button type="button" aria-label={t('favourite')} aria-pressed={fav} {...stop}
             className={`w-8 h-8 rounded-full border-0 bg-transparent text-lg leading-none ${fav ? (selected ? 'text-[var(--on-accent)]' : 'text-[var(--accent)]') : (selected ? 'opacity-60 text-[var(--on-accent)]' : 'text-[var(--dim)]')}`}
             onClick={e => { e.stopPropagation(); setAccPref(acc.id, { fav: !fav }); }}>
