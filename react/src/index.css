@@ -61,3 +61,13 @@ button:disabled { opacity: .35; cursor: default; }
 .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 .pt-safe { padding-top: env(safe-area-inset-top); }
 }
+
+/* Drag amount onto account card: highlight the whole card background. */
+.account-drop-hover {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--on-accent) !important;
+  box-shadow: var(--shadow);
+  transform: scale(1.03);
+}
+.account-drop-hover * { color: var(--on-accent) !important; }

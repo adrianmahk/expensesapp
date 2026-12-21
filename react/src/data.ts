@@ -104,7 +104,7 @@ export const I18N: Record<string, Record<string,string>> = {
     noSharedAccounts: '未有共享帳戶。長撳一個帳戶 tile 可以分享佢。',
     shareFailed: '分享失敗：{msg}', joinFailed: '加入失敗：{msg}',
     inviteMessage: '邀請你加入記帳共享帳戶「{account}」，邀請碼：{code}，連結：{link}',
-    allAccounts: '全部帳戶', thisMonth: '今個月', totalAll: '總數', sortBy: '排序', sortCustom: '自訂', sortName: '名稱', sortRecent: '最近使用', favourite: '常用', noFavourites: '未有常用帳戶，撳「全部帳戶」加返', movePrev: '向前移', moveNext: '向後移',
+    allAccounts: '全部帳戶', thisMonth: '今個月', totalAll: '總數', sortBy: '排序', sortCustom: '自訂', sortName: '名稱', sortRecent: '最近使用', favourite: '常用', noFavourites: '未有常用帳戶，撳「全部帳戶」加返', movePrev: '向前移', moveNext: '向後移', accountMenu: '帳戶選項',
     today: '今日', records: '紀錄'
   },
   zh: {
@@ -177,7 +177,7 @@ export const I18N: Record<string, Record<string,string>> = {
     noSharedAccounts: '尚無共享帳戶。長按帳戶 tile 即可分享。',
     shareFailed: '分享失敗：{msg}', joinFailed: '加入失敗：{msg}',
     inviteMessage: '邀請你加入記帳共享帳戶「{account}」，邀請碼：{code}，連結：{link}',
-    allAccounts: '全部帳戶', thisMonth: '本月', totalAll: '總額', sortBy: '排序', sortCustom: '自訂', sortName: '名稱', sortRecent: '最近使用', favourite: '常用', noFavourites: '尚未有常用帳戶，請從「全部帳戶」加入', movePrev: '向前移', moveNext: '向後移',
+    allAccounts: '全部帳戶', thisMonth: '本月', totalAll: '總額', sortBy: '排序', sortCustom: '自訂', sortName: '名稱', sortRecent: '最近使用', favourite: '常用', noFavourites: '尚未有常用帳戶，請從「全部帳戶」加入', movePrev: '向前移', moveNext: '向後移', accountMenu: '帳戶選項',
     today: '今天', records: '紀錄'
   },
   en: {
@@ -250,7 +250,7 @@ export const I18N: Record<string, Record<string,string>> = {
     noSharedAccounts: 'No shared accounts yet. Long-press an account tile to share it.',
     shareFailed: 'Sharing failed: {msg}', joinFailed: 'Joining failed: {msg}',
     inviteMessage: 'Join my shared expense account “{account}”. Invite code: {code}. Link: {link}',
-    allAccounts: 'All accounts', thisMonth: 'This month', totalAll: 'Total', sortBy: 'Sort', sortCustom: 'Custom', sortName: 'Name', sortRecent: 'Recent', favourite: 'Favourite', noFavourites: 'No favourite accounts yet — add some from All accounts', movePrev: 'Move earlier', moveNext: 'Move later',
+    allAccounts: 'All accounts', thisMonth: 'This month', totalAll: 'Total', sortBy: 'Sort', sortCustom: 'Custom', sortName: 'Name', sortRecent: 'Recent', favourite: 'Favourite', noFavourites: 'No favourite accounts yet — add some from All accounts', movePrev: 'Move earlier', moveNext: 'Move later', accountMenu: 'Account options',
     today: 'Today', records: 'Records'
   },
   ja: {
@@ -323,7 +323,7 @@ export const I18N: Record<string, Record<string,string>> = {
     noSharedAccounts: '共有口座はまだありません。口座タイルを長押しすると共有できます。',
     shareFailed: '共有に失敗しました：{msg}', joinFailed: '参加に失敗しました：{msg}',
     inviteMessage: '家計簿の共有口座「{account}」に招待します。招待コード：{code}、リンク：{link}',
-    allAccounts: 'すべての口座', thisMonth: '今月', totalAll: '合計', sortBy: '並び替え', sortCustom: 'カスタム', sortName: '名前', sortRecent: '最近使用', favourite: 'お気に入り', noFavourites: 'お気に入りがありません。「すべての口座」から追加してください', movePrev: '前へ移動', moveNext: '後へ移動',
+    allAccounts: 'すべての口座', thisMonth: '今月', totalAll: '合計', sortBy: '並び替え', sortCustom: 'カスタム', sortName: '名前', sortRecent: '最近使用', favourite: 'お気に入り', noFavourites: 'お気に入りがありません。「すべての口座」から追加してください', movePrev: '前へ移動', moveNext: '後へ移動', accountMenu: '口座オプション',
     today: '今日', records: '記録'
   }
 };

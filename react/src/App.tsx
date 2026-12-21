@@ -261,6 +261,15 @@ export default function App() {
     persistLocal(); scheduleCloudSave(); bump();
   };
 
+  const reorderAccounts = (idsInOrder: string[]) => {
+    if (!state.settings.accountPrefs) state.settings.accountPrefs = {};
+    idsInOrder.forEach((id, n) => {
+      state.settings.accountPrefs[id] = { ...accPref(id), order: n };
+    });
+    state.settings.accountSort = 'custom';
+    persistLocal(); scheduleCloudSave(); bump();
+  };
+
   /* ---------- amount ---------- */
   const amountMajor = () => ui.amountMinor / minorFactor(ui.selectedCurrency);
   const setAmountMajor = (major: number, code?: string) => {
@@ -1280,7 +1289,7 @@ export default function App() {
         ghostRef.current.style.top = e.clientY + 'px';
         ghostRef.current.style.transform = 'translate(-50%,-130%)';
         document.querySelectorAll('[data-account-tile]').forEach(el =>
-          (el as HTMLElement).style.outline = '');
+          (el as HTMLElement).classList.remove('account-drop-hover'));
         // Edge auto-scroll the horizontal account row while dragging over it.
         document.querySelectorAll('[data-account-scroll]').forEach(el => {
           const r = (el as HTMLElement).getBoundingClientRect();
@@ -1291,7 +1300,7 @@ export default function App() {
         });
         const under = document.elementFromPoint(e.clientX, e.clientY);
         const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
-        if (tile) tile.style.outline = '3px solid var(--accent)';
+        if (tile) tile.classList.add('account-drop-hover');
         e.preventDefault();
       }
     },
@@ -1305,7 +1314,7 @@ export default function App() {
         const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
         if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
         document.querySelectorAll('[data-account-tile]').forEach(el =>
-          (el as HTMLElement).style.outline = '');
+          (el as HTMLElement).classList.remove('account-drop-hover'));
         if (tile) saveEntry(tile.dataset.accountTile || null);
       }
       // plain tap on amount: the overlaid input already focused natively
@@ -1313,32 +1322,117 @@ export default function App() {
     onPointerCancel: () => {
       dragRef.current = null;
       if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
+      document.querySelectorAll('[data-account-tile]').forEach(el =>
+        (el as HTMLElement).classList.remove('account-drop-hover'));
     },
   });
 
   const longPressRef = useRef<any>(null);
-  const tileHandlers = (acc: AccountView, onTap?: () => void) => ({
+  const reorderRef = useRef<any>(null);
+  // Entry page: long-press opens account menu.
+  // Picker popup: long-press lifts the card to drag-reorder (menu via ⋯).
+  const tileHandlers = (acc: AccountView, onTap?: () => void,
+    pickerIds?: string[]) => ({
     onPointerDown: (e: React.PointerEvent) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      const el = e.currentTarget as HTMLElement;
       const startX = e.clientX, startY = e.clientY;
       clearTimeout(longPressRef.current);
-      longPressRef.current = setTimeout(() => {
-        ui.suppressClickUntil = Date.now() + 400;
-        if (navigator.vibrate) navigator.vibrate(15);
-        if (ui.modal && ui.modal.type === 'account-picker') ui.returnToPicker = true;
-        ui.modal = { type: 'account-menu', accountId: acc.id };
-        bump();
-      }, 550);
+      if (pickerIds) {
+        const scrollEl = el.closest('[data-account-scroll]') as HTMLElement | null;
+        reorderRef.current = {
+          id: acc.id, el, scrollEl, startX, startY, active: false,
+          ids: [...pickerIds], from: pickerIds.indexOf(acc.id), to: pickerIds.indexOf(acc.id),
+          startScroll: scrollEl ? scrollEl.scrollLeft : 0,
+        };
+        longPressRef.current = setTimeout(() => {
+          const r = reorderRef.current;
+          if (!r || r.id !== acc.id) return;
+          r.active = true;
+          ui.suppressClickUntil = Date.now() + 600;
+          if (navigator.vibrate) navigator.vibrate(15);
+          try { el.setPointerCapture(e.pointerId); } catch { /* noop */ }
+          el.style.touchAction = 'none';
+          el.style.position = 'relative';
+          el.style.zIndex = '5';
+          el.style.transition = 'none';
+          el.style.transform = 'scale(1.05)';
+          el.style.boxShadow = 'var(--shadow)';
+          if (scrollEl) {
+            scrollEl.style.scrollSnapType = 'none';
+            (scrollEl.querySelectorAll('[data-account-tile]') as NodeListOf<HTMLElement>)
+              .forEach(c => { if (c !== el) c.style.transition = 'transform .18s ease'; });
+          }
+        }, 450);
+      } else {
+        longPressRef.current = setTimeout(() => {
+          ui.suppressClickUntil = Date.now() + 400;
+          if (navigator.vibrate) navigator.vibrate(15);
+          ui.modal = { type: 'account-menu', accountId: acc.id };
+          bump();
+        }, 550);
+      }
       (longPressRef as any).start = { startX, startY };
     },
     onPointerMove: (e: React.PointerEvent) => {
+      const r = reorderRef.current;
+      if (r && r.id === acc.id && r.active) {
+        e.preventDefault();
+        const scrollEl = r.scrollEl as HTMLElement | null;
+        if (scrollEl) {
+          const rect = scrollEl.getBoundingClientRect();
+          if (e.clientX < rect.left + 48) scrollEl.scrollLeft -= 12;
+          else if (e.clientX > rect.right - 48) scrollEl.scrollLeft += 12;
+        }
+        const dx = (e.clientX - r.startX) +
+          ((scrollEl ? scrollEl.scrollLeft : 0) - r.startScroll);
+        r.el.style.transform = `translateX(${dx}px) scale(1.05)`;
+        const cards = scrollEl
+          ? [...scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[] : [];
+        const step = cards.length > 1
+          ? Math.abs(cards[1].offsetLeft - cards[0].offsetLeft) : r.el.offsetWidth + 10;
+        const to = Math.max(0, Math.min(r.ids.length - 1,
+          r.from + Math.round(dx / step)));
+        r.to = to;
+        cards.forEach((c, j) => {
+          if (c === r.el) return;
+          let shift = 0;
+          if (r.from < to && j > r.from && j <= to) shift = -step;
+          else if (r.from > to && j < r.from && j >= to) shift = step;
+          c.style.transform = shift ? `translateX(${shift}px)` : '';
+        });
+        return;
+      }
       const st = (longPressRef as any).start;
       if (st && Math.hypot(e.clientX - st.startX, e.clientY - st.startY) > 12) {
         clearTimeout(longPressRef.current); // horizontal scroll, not long-press
+        if (r && !r.active) reorderRef.current = null;
       }
     },
-    onPointerUp: () => clearTimeout(longPressRef.current),
-    onPointerLeave: () => clearTimeout(longPressRef.current),
-    onPointerCancel: () => clearTimeout(longPressRef.current),
+    onPointerUp: () => {
+      clearTimeout(longPressRef.current);
+      const r = reorderRef.current;
+      if (r && r.id === acc.id) {
+        reorderRef.current = null;
+        if (r.active) {
+          ui.suppressClickUntil = Date.now() + 600;
+          const ids = [...r.ids];
+          const [moved] = ids.splice(r.from, 1);
+          ids.splice(r.to, 0, moved);
+          // Persist (also switches sort to custom); re-render clears transforms.
+          reorderAccounts(ids);
+        }
+      }
+    },
+    onPointerLeave: () => { if (!reorderRef.current?.active) clearTimeout(longPressRef.current); },
+    onPointerCancel: () => {
+      clearTimeout(longPressRef.current);
+      const r = reorderRef.current;
+      if (r && r.active) {
+        reorderRef.current = null;
+        bump(); // re-render clears inline transforms
+      }
+    },
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
     onClick: () => {
       if (Date.now() < ui.suppressClickUntil) return;
@@ -1348,9 +1442,10 @@ export default function App() {
     },
   });
 
-  /* Wide account card: name + 今日/今個月/總數 with proportional bars. */
+  /* Vertical (portrait) account card: name, 今日/今個月/總數 stacked,
+     vertical bar-chart preview at the bottom. */
   const accountCard = (acc: AccountView, stats: Map<string, AccStats>,
-    opts?: { inPicker?: boolean }) => {
+    opts?: { inPicker?: boolean; pickerIds?: string[] }) => {
     const st = stats.get(acc.id) || emptyStats();
     const selected = ui.selectedAccountId === acc.id;
     const fav = isFav(acc.id);
@@ -1364,61 +1459,78 @@ export default function App() {
       onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
       onClick: (e: React.MouseEvent) => e.stopPropagation(),
     };
+    const dimCls = selected ? 'opacity-80' : 'text-[var(--dim)]';
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`snap-start shrink-0 w-[80%] max-w-[340px] border rounded-2xl px-4 py-3 text-left select-none cursor-pointer ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`snap-start shrink-0 w-[150px] h-[228px] flex flex-col border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer transition-colors ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, opts?.inPicker ? () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
           bump();
-        } : undefined)}>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-base font-semibold break-words min-w-0">
+        } : undefined, opts?.inPicker ? opts.pickerIds : undefined)}>
+        <div className="flex items-start justify-between gap-1">
+          <span className="text-base font-semibold break-words min-w-0 leading-snug">
             {acc.shared ? '👥 ' : ''}{acc.name}
           </span>
           {opts?.inPicker ? (
-            <span className="flex items-center gap-0.5 shrink-0">
-              <button type="button" aria-label={t('movePrev')} {...stop}
-                className={`w-8 h-8 rounded-full border-0 bg-transparent text-sm ${selected ? 'text-[var(--on-accent)]' : 'text-[var(--dim)]'}`}
-                onClick={e => { e.stopPropagation(); moveAccount(acc.id, -1, stats); }}>◀</button>
-              <button type="button" aria-label={t('moveNext')} {...stop}
-                className={`w-8 h-8 rounded-full border-0 bg-transparent text-sm ${selected ? 'text-[var(--on-accent)]' : 'text-[var(--dim)]'}`}
-                onClick={e => { e.stopPropagation(); moveAccount(acc.id, 1, stats); }}>▶</button>
+            <span className="flex items-center shrink-0 -mr-1.5 -mt-1">
               <button type="button" aria-label={t('favourite')} aria-pressed={fav} {...stop}
                 className={`w-8 h-8 rounded-full border-0 bg-transparent text-lg leading-none ${fav ? (selected ? 'text-[var(--on-accent)]' : 'text-[var(--accent)]') : (selected ? 'opacity-60 text-[var(--on-accent)]' : 'text-[var(--dim)]')}`}
                 onClick={e => { e.stopPropagation(); setAccPref(acc.id, { fav: !fav }); }}>
                 {fav ? '★' : '☆'}
               </button>
+              <button type="button" aria-label={t('accountMenu')} {...stop}
+                className={`w-8 h-8 rounded-full border-0 bg-transparent text-lg leading-none ${selected ? 'text-[var(--on-accent)]' : 'text-[var(--dim)]'}`}
+                onClick={e => {
+                  e.stopPropagation();
+                  ui.returnToPicker = true;
+                  ui.modal = { type: 'account-menu', accountId: acc.id };
+                  bump();
+                }}>⋯</button>
             </span>
           ) : fav && (
             <span aria-hidden="true" className={`text-sm shrink-0 ${selected ? 'opacity-80' : 'text-[var(--accent)]'}`}>★</span>
           )}
         </div>
-        <div className="mt-2 flex flex-col gap-1.5">
-          {rows.map(([label, totals, mainAmt], i) => (
-            <div key={label} className="flex items-center gap-2">
-              <span className={`w-12 shrink-0 text-[11px] ${selected ? 'opacity-80' : 'text-[var(--dim)]'}`}>{label}</span>
-              <span className={`flex-1 h-2 rounded-full overflow-hidden ${selected ? 'bg-white/25' : 'bg-[var(--surface-2)]'}`}>
-                <span className="block h-full rounded-full"
-                  style={{
-                    width: denom > 0 && mainAmt > 0 ? `${Math.max(2, Math.min(100, mainAmt / denom * 100))}%` : '0%',
-                    background: selected ? 'var(--on-accent)' : 'var(--accent)',
-                    opacity: i === 0 ? 1 : i === 1 ? 0.65 : 0.4,
-                  }} />
-              </span>
-              <span className={`shrink-0 text-[11px] tabular-nums ${selected ? 'opacity-90' : 'text-[var(--dim)]'}`}>
+        <div className="mt-2.5 flex flex-col gap-2">
+          {rows.map(([label, totals]) => (
+            <div key={label}>
+              <div className={`text-[11px] leading-tight ${dimCls}`}>{label}</div>
+              <div className="text-sm font-semibold tabular-nums leading-snug break-words">
                 {formatTotals(totals)}
-              </span>
+              </div>
             </div>
           ))}
+        </div>
+        <div className="mt-auto pt-2">
+          <div className="flex items-end gap-2.5 h-12 px-1">
+            {rows.map(([label, , mainAmt], i) => (
+              <div key={label} className="flex-1 flex flex-col items-center justify-end h-full gap-1">
+                <div className="w-full max-w-[26px] rounded-t-md"
+                  style={{
+                    height: denom > 0 && mainAmt > 0
+                      ? `${Math.max(8, Math.min(100, mainAmt / denom * 100))}%` : '4%',
+                    background: selected ? 'var(--on-accent)' : 'var(--accent)',
+                    opacity: denom > 0 && mainAmt > 0 ? (i === 0 ? 1 : i === 1 ? 0.65 : 0.4) : 0.18,
+                  }} />
+              </div>
+            ))}
+          </div>
+          <div className={`flex gap-2.5 px-1 mt-1 text-[10px] ${dimCls}`}>
+            {rows.map(([label]) => (
+              <span key={label} className="flex-1 text-center truncate">{label}</span>
+            ))}
+          </div>
         </div>
       </div>
     );
   };
-  const accountScrollRow = (cards: React.ReactNode) => (
+  const accountScrollRow = (cards: React.ReactNode, inPicker = false) => (
     <div data-account-scroll
-      className="flex gap-2 overflow-x-auto snap-x snap-mandatory pb-2 -mx-5 px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      className={inPicker
+        ? 'flex gap-2.5 overflow-x-auto snap-x snap-mandatory px-1.5 py-2.5 scroll-px-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+        : 'flex gap-2.5 overflow-x-auto snap-x snap-mandatory -mx-5 px-5 py-2.5 scroll-px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'}>
       {cards}
     </div>
   );
@@ -1572,7 +1684,7 @@ export default function App() {
                   {favs.map(acc => accountCard(acc, stats))}
                   {!ui.addAccountOpen && (
                     <button type="button"
-                      className="snap-start shrink-0 w-[45%] max-w-[180px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                      className="snap-start shrink-0 w-[150px] h-[228px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
                       onClick={() => { ui.addAccountOpen = true; bump(); }}>
                       {t('addAccount')}
                     </button>
@@ -2350,19 +2462,18 @@ export default function App() {
                 }}>{label}</button>
             ))}
           </div>
-          <div className="-mx-5">
+          <div>
             {accountScrollRow(
               <>
-                {list.map(acc => accountCard(acc, stats, { inPicker: true }))}
+                {list.map(acc => accountCard(acc, stats, { inPicker: true, pickerIds: list.map(a => a.id) }))}
                 {!ui.pickerAddOpen && (
                   <button type="button"
-                    className="snap-start shrink-0 w-[45%] max-w-[180px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                    className="snap-start shrink-0 w-[150px] h-[228px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
                     onClick={() => { ui.pickerAddOpen = true; bump(); }}>
                     {t('addAccount')}
                   </button>
                 )}
-              </>,
-            )}
+              </>, true)}
           </div>
           {ui.pickerAddOpen && (
             <form className="mt-1 border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"
@@ -2405,10 +2516,10 @@ export default function App() {
           )}
           <p className="text-xs text-[var(--dim)] mt-2">
             {state.settings.language === 'en'
-              ? 'Tap a card to choose · ★ shows on the entry page · ◀ ▶ reorders · long-press to rename / delete / share'
+              ? 'Tap a card to choose · ★ shows on the entry page · long-press and drag to reorder · ⋯ to rename / delete / share'
               : state.settings.language === 'ja'
-              ? 'カードをタップで選択 · ★ は記録ページに表示 · ◀ ▶ で並び替え · 長押しで名前変更・削除・共有'
-              : '撳卡揀帳戶 · ★ 會喺記帳頁顯示 · ◀ ▶ 排序 · 長按改名／刪除／分享'}
+              ? 'カードをタップで選択 · ★ は記録ページに表示 · 長押しドラッグで並び替え · ⋯ で名前変更・削除・共有'
+              : '撳卡揀帳戶 · ★ 會喺記帳頁顯示 · 長按拖放排序 · ⋯ 改名／刪除／分享'}
           </p>
         </>);
     }
@@ -2479,7 +2590,7 @@ export default function App() {
               for (const en of state.entries) if (en.accountId === acc.id) en.accountName = name;
               persistLocal(); scheduleCloudSave();
             }
-            ui.modal = null; bump();
+            ui.modal = ui.returnToPicker ? { type: 'account-picker' } : null; ui.returnToPicker = false; bump();
           }}>
             <label className="text-sm text-[var(--dim)]">{t('renameAccount')}</label>
             <input type="text" autoFocus defaultValue={acc.name} autoComplete="off"
