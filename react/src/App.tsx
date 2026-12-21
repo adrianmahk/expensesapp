@@ -1430,9 +1430,35 @@ export default function App() {
   // While a reorder drag is active, block native touch scrolling
   // (the handle starts as touch-pan-y so a normal scroll gesture
   // scrolls the list instead of reordering).
-  const reorderTouchGuard = (e: TouchEvent) => { e.preventDefault(); };
+  // The guard MUST be a stable function identity (useRef): it was
+  // previously recreated every render, so if any re-render happened
+  // between long-press activation and pointer-up (e.g. a sync status
+  // bump), clearReorderStyles removed the new render's guard while
+  // the one actually added stayed registered forever — its global
+  // touchmove preventDefault then blocked manual scrolling on the
+  // entry page (only programmatic auto-scroll while dragging the
+  // amount still moved the account row).
+  const reorderTouchGuardRef = useRef((e: TouchEvent) => { e.preventDefault(); });
+  const reorderTouchGuard = reorderTouchGuardRef.current;
+  // Stable window-level finishers (registered on activation): if the
+  // pointer-up lands outside the row — pointer capture can fail on
+  // iOS when capture is requested on a different element than the
+  // pointer-down target — the row handler never fires and the touch
+  // guard would leak. Bubble phase, so the row handler runs first
+  // and these become no-ops when it already finished the drag.
+  const endReorderRef = useRef<any>(null);
+  const reorderWindowUpRef = useRef((e: PointerEvent) => {
+    const r = reorderRef.current;
+    if (r && r.active && e.pointerId === r.pointerId) endReorderRef.current?.(true);
+  });
+  const reorderWindowCancelRef = useRef((e: PointerEvent) => {
+    const r = reorderRef.current;
+    if (r && e.pointerId === r.pointerId) endReorderRef.current?.(false);
+  });
   const clearReorderStyles = (r: any) => {
     document.removeEventListener('touchmove', reorderTouchGuard);
+    window.removeEventListener('pointerup', reorderWindowUpRef.current);
+    window.removeEventListener('pointercancel', reorderWindowCancelRef.current);
     const els = r.scrollEl
       ? [...r.scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[]
       : [r.el as HTMLElement];
@@ -1444,6 +1470,46 @@ export default function App() {
     if (r.scrollEl) r.scrollEl.style.scrollSnapType = '';
     if (r.handleEl) r.handleEl.style.touchAction = '';
   };
+  // Single exit path for every reorder ending (drop, cancel, modal
+  // close, superseded by a new drag): always removes the global
+  // touch guard and inline styles, so entry-page scrolling can
+  // never be left blocked.
+  const endReorder = (commit: boolean) => {
+    clearTimeout(longPressRef.current);
+    const r = reorderRef.current;
+    reorderRef.current = null;
+    document.removeEventListener('touchmove', reorderTouchGuard);
+    window.removeEventListener('pointerup', reorderWindowUpRef.current);
+    window.removeEventListener('pointercancel', reorderWindowCancelRef.current);
+    if (!r) return;
+    if (r.active) {
+      clearReorderStyles(r);
+      try { r.el.releasePointerCapture(r.pointerId); } catch { /* noop */ }
+      ui.suppressClickUntil = Date.now() + 600;
+      if (commit) {
+        const ids = [...r.ids];
+        const [moved] = ids.splice(r.from, 1);
+        ids.splice(r.to, 0, moved);
+        // Persist (also switches sort to custom).
+        reorderAccounts(ids);
+      } else {
+        bump();
+      }
+    }
+  };
+  endReorderRef.current = endReorder;
+  // Closing the picker (or any modal change) must not leave a
+  // reorder drag's scroll lock behind on the entry page.
+  useEffect(() => {
+    if (!ui.modal && reorderRef.current) endReorderRef.current?.(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ui.modal]);
+  useEffect(() => () => {
+    document.removeEventListener('touchmove', reorderTouchGuard);
+    window.removeEventListener('pointerup', reorderWindowUpRef.current);
+    window.removeEventListener('pointercancel', reorderWindowCancelRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const activateReorder = (r: any) => {
     r.active = true;
     // Capture geometry before transforms so target/shift maths stays
@@ -1456,6 +1522,8 @@ export default function App() {
     ui.suppressClickUntil = Date.now() + 600;
     if (navigator.vibrate) navigator.vibrate(15);
     document.addEventListener('touchmove', reorderTouchGuard, { passive: false });
+    window.addEventListener('pointerup', reorderWindowUpRef.current);
+    window.addEventListener('pointercancel', reorderWindowCancelRef.current);
     try { r.el.setPointerCapture(r.pointerId); } catch { /* noop */ }
     r.el.style.touchAction = 'none';
     if (r.handleEl) r.handleEl.style.touchAction = 'none';
@@ -1476,6 +1544,8 @@ export default function App() {
   const beginReorder = (acc: AccountView, el: HTMLElement,
     e: React.PointerEvent, pickerIds: string[],
     handleEl?: HTMLElement | null) => {
+    // Never stack a new drag on a leaked previous one.
+    if (reorderRef.current) endReorder(false);
     const scrollEl = el.closest('[data-account-scroll]') as HTMLElement | null;
     const vertical = !!scrollEl?.hasAttribute('data-account-vertical');
     reorderRef.current = {
@@ -1571,31 +1641,17 @@ export default function App() {
       }
     },
     onPointerUp: () => {
-      clearTimeout(longPressRef.current);
       const r = reorderRef.current;
-      if (r && r.id === acc.id) {
-        reorderRef.current = null;
-        if (r.active) {
-          clearReorderStyles(r);
-          ui.suppressClickUntil = Date.now() + 600;
-          const ids = [...r.ids];
-          const [moved] = ids.splice(r.from, 1);
-          ids.splice(r.to, 0, moved);
-          // Persist (also switches sort to custom); re-render clears transforms.
-          reorderAccounts(ids);
-        }
-      }
+      if (r && r.id === acc.id) endReorder(true);
+      else clearTimeout(longPressRef.current);
     },
     onPointerLeave: () => { if (!reorderRef.current?.active) clearTimeout(longPressRef.current); },
     onPointerCancel: () => {
       // Browser took over the pan (scrolling): drop any pending
       // reorder; clean up if one was already active.
-      clearTimeout(longPressRef.current);
       const r = reorderRef.current;
-      if (r && r.id === acc.id) {
-        if (r.active) { clearReorderStyles(r); bump(); }
-        reorderRef.current = null;
-      }
+      if (r && r.id === acc.id) endReorder(false);
+      else clearTimeout(longPressRef.current);
     },
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
     onClick: () => {
