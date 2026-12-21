@@ -51,6 +51,7 @@ interface Ui {
   joinCode: string; invites: any[]; latestInvite: any;
   createSharedChecked: boolean; pendingInvite: string | null; pickerAddOpen: boolean; returnToPicker: boolean;
   deltaText: string; toast: string; updateStage: string;
+  draggingAmount: boolean;
 }
 
 export default function App() {
@@ -75,7 +76,7 @@ export default function App() {
     cloudUser: null, conflict: null, loginIntent: false, suppressClickUntil: 0,
     joinCode: '', invites: [], latestInvite: null, createSharedChecked: false,
     pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null, pickerAddOpen: false, returnToPicker: false,
-    deltaText: '', toast: '', updateStage: '',
+    deltaText: '', toast: '', updateStage: '', draggingAmount: false,
   });
   const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any;
     entriesUnsub: any; ledgerEntriesUnsubs: Map<string, any>;
@@ -1279,17 +1280,48 @@ export default function App() {
   const dragRef = useRef<any>(null);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const hoverTileRef = useRef<HTMLElement | null>(null);
+  const updateDropHover = (x: number, y: number) => {
+    const under = document.elementFromPoint(x, y);
+    const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
+    // Only touch classes when the hover target actually changes;
+    // removing/re-adding every move restarted the colour transition
+    // and flashed white before the highlight settled.
+    if (hoverTileRef.current !== tile) {
+      hoverTileRef.current?.classList.remove('account-drop-hover');
+      hoverTileRef.current = tile || null;
+      tile?.classList.add('account-drop-hover');
+    }
+  };
+  const endAmountDrag = () => {
+    const d = dragRef.current;
+    if (d?.raf) cancelAnimationFrame(d.raf);
+    if (d?.scrollEl) d.scrollEl.style.scrollSnapType = '';
+    dragRef.current = null;
+    if (ui.draggingAmount) { ui.draggingAmount = false; bump(); }
+    if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
+    document.querySelectorAll('[data-account-tile]').forEach(el =>
+      (el as HTMLElement).classList.remove('account-drop-hover'));
+    hoverTileRef.current = null;
+  };
   const dragHandlers = (kind: string) => ({
     onPointerDown: (e: React.PointerEvent) => {
       if (kind !== 'save' && (e.target as HTMLElement).closest('button')) return;
-      dragRef.current = { kind, startX: e.clientX, startY: e.clientY, dragging: false };
+      dragRef.current = {
+        kind, startX: e.clientX, startY: e.clientY,
+        x: e.clientX, y: e.clientY, dragging: false, raf: 0,
+        scrollEl: null as HTMLElement | null,
+      };
     },
     onPointerMove: (e: React.PointerEvent) => {
       const d = dragRef.current;
       if (!d || d.kind !== kind) return;
+      d.x = e.clientX; d.y = e.clientY;
       if (!d.dragging && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 14) {
         if (ui.amountMinor <= 0) { dragRef.current = null; return; }
         d.dragging = true;
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch { /* noop */ }
         const ghost = document.createElement('div');
         ghost.className = 'fixed z-[90] pointer-events-none bg-[var(--accent)] text-[var(--on-accent)] font-bold rounded-2xl px-4 py-2.5 shadow-xl text-xl tabular-nums whitespace-nowrap';
         ghost.textContent = formatMoney(amountMajor(), ui.selectedCurrency) +
@@ -1298,60 +1330,77 @@ export default function App() {
         ghostRef.current = ghost;
         if (navigator.vibrate) navigator.vibrate(10);
         (document.activeElement as HTMLElement)?.blur?.();
+        ui.draggingAmount = true;
+        bump();
+        // Continuous edge auto-scroll: holding the finger near the left
+        // or right edge of the account row keeps scrolling (rAF loop,
+        // not just on pointermove), speed grows with edge proximity,
+        // so every account is reachable in one drag. Snap is disabled
+        // during the drag or it fights the programmatic scrollLeft.
+        const tick = () => {
+          const cur = dragRef.current;
+          if (!cur || !cur.dragging) return;
+          const row = document.querySelector(
+            '[data-account-scroll]:not([data-account-vertical])') as HTMLElement | null;
+          if (row) {
+            if (cur.scrollEl !== row) {
+              if (cur.scrollEl) cur.scrollEl.style.scrollSnapType = '';
+              cur.scrollEl = row;
+              row.style.scrollSnapType = 'none';
+            }
+            const r = row.getBoundingClientRect();
+            const edge = 64;
+            if (cur.y >= r.top - 28 && cur.y <= r.bottom + 28) {
+              let speed = 0;
+              if (cur.x < r.left + edge) {
+                speed = -Math.ceil((r.left + edge - cur.x) / edge * 18);
+              } else if (cur.x > r.right - edge) {
+                speed = Math.ceil((cur.x - (r.right - edge)) / edge * 18);
+              }
+              if (speed) row.scrollLeft += speed;
+            }
+          }
+          // Tiles move under a stationary finger while auto-scrolling,
+          // so refresh the drop highlight every frame too.
+          updateDropHover(cur.x, cur.y);
+          cur.raf = requestAnimationFrame(tick);
+        };
+        d.raf = requestAnimationFrame(tick);
       }
       if (d.dragging && ghostRef.current) {
         ghostRef.current.style.left = e.clientX + 'px';
         ghostRef.current.style.top = e.clientY + 'px';
         ghostRef.current.style.transform = 'translate(-50%,-130%)';
-        // Edge auto-scroll the horizontal account row while dragging over it.
-        document.querySelectorAll('[data-account-scroll]').forEach(el => {
-          const r = (el as HTMLElement).getBoundingClientRect();
-          if (e.clientY >= r.top && e.clientY <= r.bottom) {
-            if (e.clientX < r.left + 44) (el as HTMLElement).scrollLeft -= 14;
-            else if (e.clientX > r.right - 44) (el as HTMLElement).scrollLeft += 14;
-          }
-        });
-        const under = document.elementFromPoint(e.clientX, e.clientY);
-        const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
-        // Only touch classes when the hover target actually changes;
-        // removing/re-adding every move restarted the colour transition
-        // and flashed white before the highlight settled.
-        if (hoverTileRef.current !== tile) {
-          hoverTileRef.current?.classList.remove('account-drop-hover');
-          hoverTileRef.current = tile || null;
-          tile?.classList.add('account-drop-hover');
-        }
+        updateDropHover(e.clientX, e.clientY);
         e.preventDefault();
       }
     },
     onPointerUp: (e: React.PointerEvent) => {
       const d = dragRef.current;
       if (!d || d.kind !== kind) return;
-      dragRef.current = null;
       if (d.dragging) {
         ui.suppressClickUntil = Date.now() + 350;
         const under = document.elementFromPoint(e.clientX, e.clientY);
         const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
-        if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
-        document.querySelectorAll('[data-account-tile]').forEach(el =>
-          (el as HTMLElement).classList.remove('account-drop-hover'));
-        hoverTileRef.current = null;
-        if (tile) saveEntry(tile.dataset.accountTile || null);
+        const targetId = tile?.dataset.accountTile || null;
+        endAmountDrag();
+        if (tile) saveEntry(targetId);
+      } else {
+        dragRef.current = null;
       }
       // plain tap on amount: the overlaid input already focused natively
     },
-    onPointerCancel: () => {
-      dragRef.current = null;
-      if (ghostRef.current) { ghostRef.current.remove(); ghostRef.current = null; }
-      document.querySelectorAll('[data-account-tile]').forEach(el =>
-        (el as HTMLElement).classList.remove('account-drop-hover'));
-      hoverTileRef.current = null;
-    },
+    onPointerCancel: () => { endAmountDrag(); },
   });
 
   const longPressRef = useRef<any>(null);
   const reorderRef = useRef<any>(null);
+  // While a reorder drag is active, block native touch scrolling
+  // (the handle starts as touch-pan-y so a normal scroll gesture
+  // scrolls the list instead of reordering).
+  const reorderTouchGuard = (e: TouchEvent) => { e.preventDefault(); };
   const clearReorderStyles = (r: any) => {
+    document.removeEventListener('touchmove', reorderTouchGuard);
     const els = r.scrollEl
       ? [...r.scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[]
       : [r.el as HTMLElement];
@@ -1361,6 +1410,7 @@ export default function App() {
       c.style.touchAction = ''; c.style.boxShadow = '';
     });
     if (r.scrollEl) r.scrollEl.style.scrollSnapType = '';
+    if (r.handleEl) r.handleEl.style.touchAction = '';
   };
   const activateReorder = (r: any) => {
     r.active = true;
@@ -1373,8 +1423,10 @@ export default function App() {
     }
     ui.suppressClickUntil = Date.now() + 600;
     if (navigator.vibrate) navigator.vibrate(15);
+    document.addEventListener('touchmove', reorderTouchGuard, { passive: false });
     try { r.el.setPointerCapture(r.pointerId); } catch { /* noop */ }
     r.el.style.touchAction = 'none';
+    if (r.handleEl) r.handleEl.style.touchAction = 'none';
     r.el.style.position = 'relative';
     r.el.style.zIndex = '5';
     r.el.style.transition = 'none';
@@ -1386,28 +1438,30 @@ export default function App() {
         .forEach(c => { if (c !== r.el) c.style.transition = 'transform .18s ease'; });
     }
   };
+  // Reorder only ever starts from the ⠿ handle, and only after a
+  // deliberate long-press: a scroll gesture (movement before the
+  // timer fires, or the browser taking over the pan) cancels it.
   const beginReorder = (acc: AccountView, el: HTMLElement,
-    e: React.PointerEvent, pickerIds: string[], immediate = false) => {
+    e: React.PointerEvent, pickerIds: string[],
+    handleEl?: HTMLElement | null) => {
     const scrollEl = el.closest('[data-account-scroll]') as HTMLElement | null;
     const vertical = !!scrollEl?.hasAttribute('data-account-vertical');
     reorderRef.current = {
-      id: acc.id, el, scrollEl, vertical, pointerId: e.pointerId,
+      id: acc.id, el, handleEl: handleEl || null, scrollEl, vertical,
+      pointerId: e.pointerId,
       startX: e.clientX, startY: e.clientY, active: false,
       ids: [...pickerIds], from: pickerIds.indexOf(acc.id),
       to: pickerIds.indexOf(acc.id),
       startScroll: scrollEl ? (vertical ? scrollEl.scrollTop : scrollEl.scrollLeft) : 0,
     };
-    if (immediate) activateReorder(reorderRef.current);
-    else {
-      clearTimeout(longPressRef.current);
-      longPressRef.current = setTimeout(() => {
-        const r = reorderRef.current;
-        if (r && r.id === acc.id && !r.active) activateReorder(r);
-      }, 450);
-    }
+    clearTimeout(longPressRef.current);
+    longPressRef.current = setTimeout(() => {
+      const r = reorderRef.current;
+      if (r && r.id === acc.id && !r.active) activateReorder(r);
+    }, 400);
   };
   // Entry page: long-press opens account menu.
-  // Picker popup: long-press lifts the card to drag-reorder (menu via ⋯).
+  // Picker popup: row body only taps/scrolls; reorder is handle-only.
   const tileHandlers = (acc: AccountView, onTap?: () => void,
     pickerIds?: string[]) => ({
     onPointerDown: (e: React.PointerEvent) => {
@@ -1416,7 +1470,9 @@ export default function App() {
       const startX = e.clientX, startY = e.clientY;
       clearTimeout(longPressRef.current);
       if (pickerIds) {
-        beginReorder(acc, el, e, pickerIds);
+        // Popup row body never starts a reorder (handle-only, long-
+        // press), so scrolling the list — especially from the left
+        // side — can't turn into drag-and-drop.
       } else {
         longPressRef.current = setTimeout(() => {
           ui.suppressClickUntil = Date.now() + 400;
@@ -1472,9 +1528,13 @@ export default function App() {
         });
         return;
       }
-      const st = (longPressRef as any).start;
-      if (st && Math.hypot(e.clientX - st.startX, e.clientY - st.startY) > 12) {
-        clearTimeout(longPressRef.current); // horizontal scroll, not long-press
+      // Movement before the long-press fires = scroll gesture:
+      // cancel the pending reorder (handle or entry-page menu).
+      const st = (r && !r.active && r.id === acc.id)
+        ? { startX: r.startX, startY: r.startY }
+        : (longPressRef as any).start;
+      if (st && Math.hypot(e.clientX - st.startX, e.clientY - st.startY) > 10) {
+        clearTimeout(longPressRef.current);
         if (r && !r.active) reorderRef.current = null;
       }
     },
@@ -1496,12 +1556,13 @@ export default function App() {
     },
     onPointerLeave: () => { if (!reorderRef.current?.active) clearTimeout(longPressRef.current); },
     onPointerCancel: () => {
+      // Browser took over the pan (scrolling): drop any pending
+      // reorder; clean up if one was already active.
       clearTimeout(longPressRef.current);
       const r = reorderRef.current;
-      if (r && r.active) {
-        clearReorderStyles(r);
+      if (r && r.id === acc.id) {
+        if (r.active) { clearReorderStyles(r); bump(); }
         reorderRef.current = null;
-        bump();
       }
     },
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
@@ -1638,12 +1699,15 @@ export default function App() {
           bump();
         }, pickerIds)}>
         <button type="button" aria-label={t('sortCustom')}
-          className={`relative z-[1] shrink-0 w-7 self-stretch rounded-lg border-0 bg-transparent text-base leading-none touch-none cursor-grab ${dimCls}`}
+          className={`relative z-[1] shrink-0 w-7 self-stretch rounded-lg border-0 bg-transparent text-base leading-none touch-pan-y cursor-grab ${dimCls}`}
           onPointerDown={e => {
             e.stopPropagation();
             const rowEl = (e.currentTarget as HTMLElement)
               .closest('[data-account-tile]') as HTMLElement;
-            if (rowEl) beginReorder(acc, rowEl, e, pickerIds, true);
+            // Long-press the handle to lift; a scroll gesture from
+            // here (touch-pan-y) scrolls the list and cancels.
+            if (rowEl) beginReorder(acc, rowEl, e, pickerIds,
+              e.currentTarget as HTMLElement);
           }}
           onClick={e => e.stopPropagation()}>⠿</button>
         <div className="relative z-[1] flex-1 min-w-0">
@@ -1817,10 +1881,9 @@ export default function App() {
 
         {(() => {
           const stats = accountStats(entriesAll);
-          // Favourites, plus the selected account even if not favourite
-          // (so the selection stays visible; it drops out on deselect).
-          const favs = sortedAccounts(allAccounts().filter(
-            a => isFav(a.id) || a.id === ui.selectedAccountId), stats);
+          // Entry page always shows every account (no favourite
+          // filtering), in the chosen sort / custom order.
+          const favs = sortedAccounts(allAccounts(), stats);
           return (
             <>
               <div className="flex items-center gap-2 mt-5 mb-2">
@@ -1837,7 +1900,7 @@ export default function App() {
               {accountScrollRow(
                 <>
                   {favs.map(acc => accountCard(acc, stats))}
-                  {!ui.addAccountOpen && (
+                  {!ui.addAccountOpen && !ui.draggingAmount && (
                     <button type="button"
                       className="snap-start shrink-0 w-[150px] min-h-[208px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
                       onClick={() => { ui.addAccountOpen = true; bump(); }}>
@@ -2720,10 +2783,10 @@ export default function App() {
           )}
           <p className="text-xs text-[var(--dim)] mt-2">
             {state.settings.language === 'en'
-              ? 'Tap a row to choose · ★ shows on the entry page · drag ⠿ to reorder · ⋯ to rename / delete / share'
+              ? 'Tap a row to choose · long-press ⠿ to reorder · ⋯ to rename / delete / share'
               : state.settings.language === 'ja'
-              ? '行をタップで選択 · ★ は記録ページに表示 · ⠿ をドラッグで並び替え · ⋯ で名前変更・削除・共有'
-              : '撳行揀帳戶 · ★ 會喺記帳頁顯示 · 拖 ⠿ 排序 · ⋯ 改名／刪除／分享'}
+              ? '行をタップで選択 · ⠿ を長押しで並び替え · ⋯ で名前変更・削除・共有'
+              : '撳行揀帳戶 · 長按 ⠿ 排序 · ⋯ 改名／刪除／分享'}
           </p>
         </>);
     }
