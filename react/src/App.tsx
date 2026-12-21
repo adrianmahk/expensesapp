@@ -49,7 +49,7 @@ interface Ui {
   syncStatus: string; cloudUser: { uid: string; email: string | null; displayName: string | null; emailVerified: boolean } | null;
   conflict: any; loginIntent: boolean; suppressClickUntil: number;
   joinCode: string; invites: any[]; latestInvite: any;
-  createSharedChecked: boolean; pendingInvite: string | null;
+  createSharedChecked: boolean; pendingInvite: string | null; pickerAddOpen: boolean; returnToPicker: boolean;
   deltaText: string; toast: string;
 }
 
@@ -74,7 +74,7 @@ export default function App() {
     importPreview: null, importSettingsToo: false, syncStatus: 'local',
     cloudUser: null, conflict: null, loginIntent: false, suppressClickUntil: 0,
     joinCode: '', invites: [], latestInvite: null, createSharedChecked: false,
-    pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null,
+    pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null, pickerAddOpen: false, returnToPicker: false,
     deltaText: '', toast: '',
   });
   const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any;
@@ -172,6 +172,93 @@ export default function App() {
       ? `1 ${CURRENCIES[main].label} ≈ ${formatMoney(perMain, sel)}`
       : `1 ${CURRENCIES[sel].label} ≈ ${formatMoney(convertAmount(1, sel, main), main)}`;
     return datePart ? `${ratePart} · ${datePart}` : ratePart;
+  };
+
+
+  /* ---------- account prefs / stats / sorting ---------- */
+  const accPref = (id: string) => (state.settings.accountPrefs || {})[id] || {};
+  const isFav = (id: string) => accPref(id).fav !== false;
+  const setAccPref = (id: string, patch: { fav?: boolean; order?: number }) => {
+    if (!state.settings.accountPrefs) state.settings.accountPrefs = {};
+    state.settings.accountPrefs[id] = { ...accPref(id), ...patch };
+    persistLocal(); scheduleCloudSave(); bump();
+  };
+  interface AccStats {
+    today: [string, number][]; month: [string, number][]; total: [string, number][];
+    todayMain: number; monthMain: number; totalMain: number; last: string;
+  }
+  const accountStats = (entriesAll: Entry[]): Map<string, AccStats> => {
+    const today = todayHK(); const monthPrefix = today.slice(0, 7);
+    const main = state.settings.mainCurrency;
+    const map = new Map<string, AccStats>();
+    const blank = (): AccStats => ({ today: [], month: [], total: [], todayMain: 0, monthMain: 0, totalMain: 0, last: '' });
+    const buckets = new Map<string, { today: Entry[]; month: Entry[]; total: Entry[] }>();
+    for (const e of entriesAll) {
+      if (!e.accountId) continue;
+      if (!buckets.has(e.accountId)) buckets.set(e.accountId, { today: [], month: [], total: [] });
+      const b = buckets.get(e.accountId)!;
+      b.total.push(e);
+      if (e.date.startsWith(monthPrefix)) b.month.push(e);
+      if (e.date === today) b.today.push(e);
+      const st = map.get(e.accountId) || blank();
+      const inMain = convertAmount(e.amount, e.currency, main);
+      st.totalMain += inMain;
+      if (e.date.startsWith(monthPrefix)) st.monthMain += inMain;
+      if (e.date === today) st.todayMain += inMain;
+      const stamp = e.createdAt || e.date;
+      if (stamp > st.last) st.last = stamp;
+      map.set(e.accountId, st);
+    }
+    for (const [id, b] of buckets) {
+      const st = map.get(id)!;
+      st.today = totalsByCurrency(b.today);
+      st.month = totalsByCurrency(b.month);
+      st.total = totalsByCurrency(b.total);
+    }
+    return map;
+  };
+  const emptyStats = (): AccStats => ({ today: [], month: [], total: [], todayMain: 0, monthMain: 0, totalMain: 0, last: '' });
+  const formatTotals = (totals: [string, number][]): string => {
+    if (!totals.length) return formatMoney(0, state.settings.mainCurrency);
+    const main = state.settings.mainCurrency;
+    const sorted = [...totals].sort((a, b) =>
+      (a[0] === main ? -1 : b[0] === main ? 1 : a[0].localeCompare(b[0])));
+    return sorted.map(([c, amt]) => formatMoney(amt, c)).join(' · ');
+  };
+  const sortedAccounts = (list: AccountView[], stats: Map<string, AccStats>): AccountView[] => {
+    const mode = state.settings.accountSort || 'custom';
+    const idx = new Map(allAccounts().map((a, i) => [a.id, i]));
+    const customKey = (a: AccountView) => {
+      const o = accPref(a.id).order;
+      return typeof o === 'number' ? o : 10000 + (idx.get(a.id) || 0);
+    };
+    const st = (a: AccountView) => stats.get(a.id) || emptyStats();
+    return [...list].sort((a, b) => {
+      switch (mode) {
+        case 'name': return a.name.localeCompare(b.name);
+        case 'today': return st(b).todayMain - st(a).todayMain || customKey(a) - customKey(b);
+        case 'month': return st(b).monthMain - st(a).monthMain || customKey(a) - customKey(b);
+        case 'total': return st(b).totalMain - st(a).totalMain || customKey(a) - customKey(b);
+        case 'recent': return st(b).last.localeCompare(st(a).last) || customKey(a) - customKey(b);
+        default: return customKey(a) - customKey(b);
+      }
+    });
+  };
+  const moveAccount = (id: string, dir: number, stats: Map<string, AccStats>) => {
+    // Reorder within the full custom-ordered list, then persist explicit orders.
+    const prevSort = state.settings.accountSort;
+    state.settings.accountSort = 'custom';
+    const ordered = sortedAccounts(allAccounts(), stats);
+    state.settings.accountSort = prevSort;
+    const i = ordered.findIndex(a => a.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ordered.length) return;
+    [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
+    if (!state.settings.accountPrefs) state.settings.accountPrefs = {};
+    ordered.forEach((a, n) => {
+      state.settings.accountPrefs[a.id] = { ...accPref(a.id), order: n };
+    });
+    persistLocal(); scheduleCloudSave(); bump();
   };
 
   /* ---------- amount ---------- */
@@ -1194,6 +1281,14 @@ export default function App() {
         ghostRef.current.style.transform = 'translate(-50%,-130%)';
         document.querySelectorAll('[data-account-tile]').forEach(el =>
           (el as HTMLElement).style.outline = '');
+        // Edge auto-scroll the horizontal account row while dragging over it.
+        document.querySelectorAll('[data-account-scroll]').forEach(el => {
+          const r = (el as HTMLElement).getBoundingClientRect();
+          if (e.clientY >= r.top && e.clientY <= r.bottom) {
+            if (e.clientX < r.left + 44) (el as HTMLElement).scrollLeft -= 14;
+            else if (e.clientX > r.right - 44) (el as HTMLElement).scrollLeft += 14;
+          }
+        });
         const under = document.elementFromPoint(e.clientX, e.clientY);
         const tile = under && (under as HTMLElement).closest('[data-account-tile]') as HTMLElement;
         if (tile) tile.style.outline = '3px solid var(--accent)';
@@ -1222,14 +1317,24 @@ export default function App() {
   });
 
   const longPressRef = useRef<any>(null);
-  const tileHandlers = (acc: AccountView) => ({
-    onPointerDown: () => {
+  const tileHandlers = (acc: AccountView, onTap?: () => void) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      const startX = e.clientX, startY = e.clientY;
+      clearTimeout(longPressRef.current);
       longPressRef.current = setTimeout(() => {
         ui.suppressClickUntil = Date.now() + 400;
         if (navigator.vibrate) navigator.vibrate(15);
+        if (ui.modal && ui.modal.type === 'account-picker') ui.returnToPicker = true;
         ui.modal = { type: 'account-menu', accountId: acc.id };
         bump();
       }, 550);
+      (longPressRef as any).start = { startX, startY };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const st = (longPressRef as any).start;
+      if (st && Math.hypot(e.clientX - st.startX, e.clientY - st.startY) > 12) {
+        clearTimeout(longPressRef.current); // horizontal scroll, not long-press
+      }
     },
     onPointerUp: () => clearTimeout(longPressRef.current),
     onPointerLeave: () => clearTimeout(longPressRef.current),
@@ -1237,10 +1342,86 @@ export default function App() {
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
     onClick: () => {
       if (Date.now() < ui.suppressClickUntil) return;
+      if (onTap) { onTap(); return; }
       ui.selectedAccountId = ui.selectedAccountId === acc.id ? null : acc.id;
       bump();
     },
   });
+
+  /* Wide account card: name + 今日/今個月/總數 with proportional bars. */
+  const accountCard = (acc: AccountView, stats: Map<string, AccStats>,
+    opts?: { inPicker?: boolean }) => {
+    const st = stats.get(acc.id) || emptyStats();
+    const selected = ui.selectedAccountId === acc.id;
+    const fav = isFav(acc.id);
+    const denom = Math.max(st.totalMain, st.monthMain, st.todayMain, 0);
+    const rows: [string, [string, number][], number][] = [
+      [t('today'), st.today, st.todayMain],
+      [t('thisMonth'), st.month, st.monthMain],
+      [t('totalAll'), st.total, st.totalMain],
+    ];
+    const stop = {
+      onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
+      onClick: (e: React.MouseEvent) => e.stopPropagation(),
+    };
+    return (
+      <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
+        aria-label={acc.name}
+        className={`snap-start shrink-0 w-[80%] max-w-[340px] border rounded-2xl px-4 py-3 text-left select-none cursor-pointer ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        {...tileHandlers(acc, opts?.inPicker ? () => {
+          ui.selectedAccountId = acc.id;
+          ui.modal = null;
+          bump();
+        } : undefined)}>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-base font-semibold break-words min-w-0">
+            {acc.shared ? '👥 ' : ''}{acc.name}
+          </span>
+          {opts?.inPicker ? (
+            <span className="flex items-center gap-0.5 shrink-0">
+              <button type="button" aria-label={t('movePrev')} {...stop}
+                className={`w-8 h-8 rounded-full border-0 bg-transparent text-sm ${selected ? 'text-[var(--on-accent)]' : 'text-[var(--dim)]'}`}
+                onClick={e => { e.stopPropagation(); moveAccount(acc.id, -1, stats); }}>◀</button>
+              <button type="button" aria-label={t('moveNext')} {...stop}
+                className={`w-8 h-8 rounded-full border-0 bg-transparent text-sm ${selected ? 'text-[var(--on-accent)]' : 'text-[var(--dim)]'}`}
+                onClick={e => { e.stopPropagation(); moveAccount(acc.id, 1, stats); }}>▶</button>
+              <button type="button" aria-label={t('favourite')} aria-pressed={fav} {...stop}
+                className={`w-8 h-8 rounded-full border-0 bg-transparent text-lg leading-none ${fav ? (selected ? 'text-[var(--on-accent)]' : 'text-[var(--accent)]') : (selected ? 'opacity-60 text-[var(--on-accent)]' : 'text-[var(--dim)]')}`}
+                onClick={e => { e.stopPropagation(); setAccPref(acc.id, { fav: !fav }); }}>
+                {fav ? '★' : '☆'}
+              </button>
+            </span>
+          ) : fav && (
+            <span aria-hidden="true" className={`text-sm shrink-0 ${selected ? 'opacity-80' : 'text-[var(--accent)]'}`}>★</span>
+          )}
+        </div>
+        <div className="mt-2 flex flex-col gap-1.5">
+          {rows.map(([label, totals, mainAmt], i) => (
+            <div key={label} className="flex items-center gap-2">
+              <span className={`w-12 shrink-0 text-[11px] ${selected ? 'opacity-80' : 'text-[var(--dim)]'}`}>{label}</span>
+              <span className={`flex-1 h-2 rounded-full overflow-hidden ${selected ? 'bg-white/25' : 'bg-[var(--surface-2)]'}`}>
+                <span className="block h-full rounded-full"
+                  style={{
+                    width: denom > 0 && mainAmt > 0 ? `${Math.max(2, Math.min(100, mainAmt / denom * 100))}%` : '0%',
+                    background: selected ? 'var(--on-accent)' : 'var(--accent)',
+                    opacity: i === 0 ? 1 : i === 1 ? 0.65 : 0.4,
+                  }} />
+              </span>
+              <span className={`shrink-0 text-[11px] tabular-nums ${selected ? 'opacity-90' : 'text-[var(--dim)]'}`}>
+                {formatTotals(totals)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+  const accountScrollRow = (cards: React.ReactNode) => (
+    <div data-account-scroll
+      className="flex gap-2 overflow-x-auto snap-x snap-mandatory pb-2 -mx-5 px-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {cards}
+    </div>
+  );
 
   /* ---------- render helpers ---------- */
   const topbar = () => (
@@ -1272,7 +1453,6 @@ export default function App() {
     let size = n <= 4 ? 48 : n === 5 ? 46 : n === 6 ? 42 : n === 7 ? 38 : n === 8 ? 32 : 28;
     if (longPrefix) size -= 4;
     const colW = Math.max(21, Math.round(size * 0.75));
-    const today = todayHK();
     const entriesAll = allEntries();
     const selectedAcc = findAccount(ui.selectedAccountId);
     const saveLabel = selectedAcc
@@ -1371,71 +1551,76 @@ export default function App() {
           {saveLabel}
         </button>
 
-        <div className="flex items-baseline justify-between mt-5 mb-2"><span className="text-base font-semibold">{t('accounts')}</span><span className="text-xs text-[var(--dim)]">{state.settings.language === 'en' ? 'Long-press to rename / delete' : state.settings.language === 'ja' ? '長押しで名前変更・削除' : '長按改名／刪除'}</span></div>
-        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-          {allAccounts().map(acc => {
-            const todays = entriesAll.filter(e => e.accountId === acc.id && e.date === today);
-            const totals = totalsByCurrency(todays);
-            const todayText = totals.length
-              ? totals.map(([c, amt]) => formatMoney(amt, c)).join(' · ')
-              : formatMoney(0, state.settings.mainCurrency);
-            const selected = ui.selectedAccountId === acc.id;
-            return (
-              <button key={acc.id} type="button" data-account-tile={acc.id}
-                className={`border rounded-2xl px-3 py-2.5 min-h-[76px] flex flex-col items-start justify-center gap-1 text-left select-none ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
-                {...tileHandlers(acc)}>
-                <span className="text-base font-semibold break-words">{acc.shared ? '👥 ' : ''}{acc.name}</span>
-                <span className={`text-[11px] tabular-nums ${selected ? 'opacity-75' : 'text-[var(--dim)]'}`}>{todayText}</span>
-              </button>
-            );
-          })}
-          {!ui.addAccountOpen && (
-            <button type="button"
-              className="border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-3 py-2.5 min-h-[76px] text-[var(--dim)] font-semibold text-left"
-              onClick={() => { ui.addAccountOpen = true; bump(); }}>
-              {t('addAccount')}
-            </button>
-          )}
-          {ui.addAccountOpen && (
-            <form className="col-span-2 min-h-[76px] border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"
-              onSubmit={async e => {
-                e.preventDefault();
-                const input = (e.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
-                const name = input.value;
-                if (ui.createSharedChecked) {
-                  if (!ui.cloudUser) { toast(t('shareNeedsLogin')); return; }
-                  const acc = await createSharedAccount(name);
-                  if (acc) { ui.selectedAccountId = acc.id; ui.addAccountOpen = false; ui.createSharedChecked = false; }
-                } else {
-                  const acc = addAccount(name);
-                  if (acc) { ui.selectedAccountId = acc.id; ui.addAccountOpen = false; }
-                }
-                bump();
-              }}>
-              <input type="text" autoFocus autoComplete="off"
-                placeholder={state.settings.language === 'en' ? 'e.g. Cash'
-                  : state.settings.language === 'ja' ? '例：現金' : '例如：現金'}
-                className="flex-1 min-w-0 bg-transparent border-0 outline-none text-base px-2 py-1.5"
-                onKeyDown={e => {
-                  if (e.key === 'Escape') { ui.addAccountOpen = false; bump(); }
-                }} />
-              <button type="submit"
-                className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-xl px-3 py-1.5 text-sm font-semibold shrink-0">
-                {state.settings.language === 'en' ? 'OK' : state.settings.language === 'ja' ? '確定' : '確定'}
-              </button>
-              <button type="button" aria-label={t('cancel')}
-                className="w-8 h-8 rounded-full border-0 bg-transparent text-[var(--dim)] text-lg leading-none shrink-0"
-                onClick={() => { ui.addAccountOpen = false; bump(); }}>×</button>
-            </form>
-          )}
-        </div>
-        {ui.addAccountOpen && (
-          <label className="flex items-center gap-2 text-sm mt-2.5">
-            <input type="checkbox" checked={ui.createSharedChecked}
-              onChange={e => { ui.createSharedChecked = e.target.checked; bump(); }} />
-            {t('createShared')}
-          </label>
-        )}
+        {(() => {
+          const stats = accountStats(entriesAll);
+          const favs = sortedAccounts(allAccounts().filter(a => isFav(a.id)), stats);
+          return (
+            <>
+              <div className="flex items-center justify-between mt-5 mb-2">
+                <span className="text-base font-semibold">{t('accounts')}</span>
+                <button type="button"
+                  className="border border-[var(--border)] bg-[var(--surface)] rounded-full px-3.5 py-1.5 text-sm font-semibold"
+                  onClick={() => { ui.modal = { type: 'account-picker' }; bump(); }}>
+                  {t('allAccounts')} ▾
+                </button>
+              </div>
+              {favs.length === 0 && (
+                <p className="text-sm text-[var(--dim)] my-2">{t('noFavourites')}</p>
+              )}
+              {accountScrollRow(
+                <>
+                  {favs.map(acc => accountCard(acc, stats))}
+                  {!ui.addAccountOpen && (
+                    <button type="button"
+                      className="snap-start shrink-0 w-[45%] max-w-[180px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                      onClick={() => { ui.addAccountOpen = true; bump(); }}>
+                      {t('addAccount')}
+                    </button>
+                  )}
+                </>,
+              )}
+              {ui.addAccountOpen && (
+                <form className="mt-1 border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"
+                  onSubmit={async e => {
+                    e.preventDefault();
+                    const input = (e.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
+                    const name = input.value;
+                    if (ui.createSharedChecked) {
+                      if (!ui.cloudUser) { toast(t('shareNeedsLogin')); return; }
+                      const acc = await createSharedAccount(name);
+                      if (acc) { ui.selectedAccountId = acc.id; ui.addAccountOpen = false; ui.createSharedChecked = false; }
+                    } else {
+                      const acc = addAccount(name);
+                      if (acc) { ui.selectedAccountId = acc.id; ui.addAccountOpen = false; }
+                    }
+                    bump();
+                  }}>
+                  <input type="text" autoFocus autoComplete="off"
+                    placeholder={state.settings.language === 'en' ? 'e.g. Cash'
+                      : state.settings.language === 'ja' ? '例：現金' : '例如：現金'}
+                    className="flex-1 min-w-0 bg-transparent border-0 outline-none text-base px-2 py-1.5"
+                    onKeyDown={e => {
+                      if (e.key === 'Escape') { ui.addAccountOpen = false; bump(); }
+                    }} />
+                  <button type="submit"
+                    className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-xl px-3 py-1.5 text-sm font-semibold shrink-0">
+                    {state.settings.language === 'ja' ? '確定' : state.settings.language === 'en' ? 'OK' : '確定'}
+                  </button>
+                  <button type="button" aria-label={t('cancel')}
+                    className="w-8 h-8 rounded-full border-0 bg-transparent text-[var(--dim)] text-lg leading-none shrink-0"
+                    onClick={() => { ui.addAccountOpen = false; bump(); }}>×</button>
+                </form>
+              )}
+              {ui.addAccountOpen && (
+                <label className="flex items-center gap-2 text-sm mt-2.5">
+                  <input type="checkbox" checked={ui.createSharedChecked}
+                    onChange={e => { ui.createSharedChecked = e.target.checked; bump(); }} />
+                  {t('createShared')}
+                </label>
+              )}
+            </>
+          );
+        })()}
         {tabbar()}
       </>
     );
@@ -2138,6 +2323,95 @@ export default function App() {
     }
     const m = ui.modal;
     if (!m) return null;
+    if (m.type === 'account-picker') {
+      const stats = accountStats(allEntries());
+      const list = sortedAccounts(allAccounts(), stats);
+      const sortModes: [string, string][] = [
+        ['custom', t('sortCustom')], ['name', t('sortName')],
+        ['today', t('today')], ['month', t('thisMonth')],
+        ['total', t('totalAll')], ['recent', t('sortRecent')],
+      ];
+      return backdrop(
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-lg font-bold mt-0 mb-0">{t('allAccounts')}</h2>
+            <button type="button" aria-label={t('cancel')}
+              className="w-9 h-9 rounded-full border border-[var(--border)] bg-[var(--surface)] text-lg leading-none"
+              onClick={() => { ui.modal = null; ui.pickerAddOpen = false; bump(); }}>×</button>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap mt-3 mb-2">
+            <span className="text-xs text-[var(--dim)] mr-0.5">{t('sortBy')}</span>
+            {sortModes.map(([mode, label]) => (
+              <button key={mode} type="button"
+                className={state.settings.accountSort === mode ? C.chipSel : C.chip}
+                onClick={() => {
+                  state.settings.accountSort = mode;
+                  persistLocal(); scheduleCloudSave(); bump();
+                }}>{label}</button>
+            ))}
+          </div>
+          <div className="-mx-5">
+            {accountScrollRow(
+              <>
+                {list.map(acc => accountCard(acc, stats, { inPicker: true }))}
+                {!ui.pickerAddOpen && (
+                  <button type="button"
+                    className="snap-start shrink-0 w-[45%] max-w-[180px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                    onClick={() => { ui.pickerAddOpen = true; bump(); }}>
+                    {t('addAccount')}
+                  </button>
+                )}
+              </>,
+            )}
+          </div>
+          {ui.pickerAddOpen && (
+            <form className="mt-1 border border-[var(--accent)] bg-[var(--surface)] rounded-2xl p-2 flex items-center gap-1.5"
+              onSubmit={async e => {
+                e.preventDefault();
+                const input = (e.target as HTMLFormElement).querySelector('input') as HTMLInputElement;
+                const name = input.value;
+                if (ui.createSharedChecked) {
+                  if (!ui.cloudUser) { toast(t('shareNeedsLogin')); return; }
+                  const acc = await createSharedAccount(name);
+                  if (acc) { ui.selectedAccountId = acc.id; ui.pickerAddOpen = false; ui.createSharedChecked = false; ui.modal = null; }
+                } else {
+                  const acc = addAccount(name);
+                  if (acc) { ui.selectedAccountId = acc.id; ui.pickerAddOpen = false; ui.modal = null; }
+                }
+                bump();
+              }}>
+              <input type="text" autoFocus autoComplete="off"
+                placeholder={state.settings.language === 'en' ? 'e.g. Cash'
+                  : state.settings.language === 'ja' ? '例：現金' : '例如：現金'}
+                className="flex-1 min-w-0 bg-transparent border-0 outline-none text-base px-2 py-1.5"
+                onKeyDown={e => {
+                  if (e.key === 'Escape') { ui.pickerAddOpen = false; bump(); }
+                }} />
+              <button type="submit"
+                className="border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-xl px-3 py-1.5 text-sm font-semibold shrink-0">
+                {state.settings.language === 'en' ? 'OK' : '確定'}
+              </button>
+              <button type="button" aria-label={t('cancel')}
+                className="w-8 h-8 rounded-full border-0 bg-transparent text-[var(--dim)] text-lg leading-none shrink-0"
+                onClick={() => { ui.pickerAddOpen = false; bump(); }}>×</button>
+            </form>
+          )}
+          {ui.pickerAddOpen && (
+            <label className="flex items-center gap-2 text-sm mt-2.5">
+              <input type="checkbox" checked={ui.createSharedChecked}
+                onChange={e => { ui.createSharedChecked = e.target.checked; bump(); }} />
+              {t('createShared')}
+            </label>
+          )}
+          <p className="text-xs text-[var(--dim)] mt-2">
+            {state.settings.language === 'en'
+              ? 'Tap a card to choose · ★ shows on the entry page · ◀ ▶ reorders · long-press to rename / delete / share'
+              : state.settings.language === 'ja'
+              ? 'カードをタップで選択 · ★ は記録ページに表示 · ◀ ▶ で並び替え · 長押しで名前変更・削除・共有'
+              : '撳卡揀帳戶 · ★ 會喺記帳頁顯示 · ◀ ▶ 排序 · 長按改名／刪除／分享'}
+          </p>
+        </>);
+    }
     if (m.type === 'account-menu') {
       if (isSharedKey(m.accountId)) {
         const ledger = findLedger(ledgerIdFromKey(m.accountId));
@@ -2159,7 +2433,7 @@ export default function App() {
                   for (const en of ledger.entries) en.accountName = name;
                   saveLedger(ledger);
                 }
-                ui.modal = null; bump();
+                ui.modal = ui.returnToPicker ? { type: 'account-picker' } : null; ui.returnToPicker = false; bump();
               }}>
                 <label className="text-sm text-[var(--dim)]">{t('renameAccount')}</label>
                 <input type="text" autoFocus defaultValue={ledger.name} autoComplete="off"
@@ -2184,7 +2458,7 @@ export default function App() {
                   : <button type="button" className={C.btnDanger}
                       onClick={() => leaveShared(ledger.id)}>{t('leaveAccount')}</button>}
                 <button type="button" className={C.btn}
-                  onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+                  onClick={() => { ui.modal = ui.returnToPicker ? { type: 'account-picker' } : null; ui.returnToPicker = false; bump(); }}>{t('cancel')}</button>
               </>,
             )}
           </>);
@@ -2235,7 +2509,7 @@ export default function App() {
                   bump();
                 }}>{t('deleteAccount')}</button>
                 <button type="button" className={C.btn}
-                  onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>
+                  onClick={() => { ui.modal = ui.returnToPicker ? { type: 'account-picker' } : null; ui.returnToPicker = false; bump(); }}>{t('cancel')}</button>
               </>,
             )}
           </form>

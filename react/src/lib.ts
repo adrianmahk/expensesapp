@@ -14,6 +14,10 @@ export interface Entry {
 export interface Settings {
   language: string; mainCurrency: string; enabledCurrencies: string[];
   onboarded: boolean; cloudProvider: string;
+  // Per-user account preferences keyed by account id (shared: 'shared:<ledgerId>').
+  // fav undefined = favourite (existing accounts stay visible on entry page).
+  accountPrefs: Record<string, { fav?: boolean; order?: number }>;
+  accountSort: string; // custom|name|today|month|total|recent
 }
 export interface AppState {
   version: number; accounts: Account[]; entries: Entry[];
@@ -52,7 +56,7 @@ export function defaultState(): AppState {
     settings: {
       language: 'yue', mainCurrency: 'HKD',
       enabledCurrencies: [...DEFAULT_ENABLED],
-      onboarded: false, cloudProvider: 'local',
+      onboarded: false, cloudProvider: 'local', accountPrefs: {}, accountSort: 'custom',
     },
     fx: { date: null, rates: null },
   };
@@ -93,6 +97,19 @@ export function sanitizeState(raw: any): AppState {
     s.settings.onboarded = !!st.onboarded;
     if (st.cloudProvider === 'firebase' || st.cloudProvider === 'local') {
       s.settings.cloudProvider = st.cloudProvider;
+    }
+    if (st.accountPrefs && typeof st.accountPrefs === 'object') {
+      for (const [k, v] of Object.entries<any>(st.accountPrefs)) {
+        if (v && typeof v === 'object') {
+          s.settings.accountPrefs[k] = {
+            ...(typeof v.fav === 'boolean' ? { fav: v.fav } : {}),
+            ...(typeof v.order === 'number' && isFinite(v.order) ? { order: v.order } : {}),
+          };
+        }
+      }
+    }
+    if (['custom','name','today','month','total','recent'].includes(st.accountSort)) {
+      s.settings.accountSort = st.accountSort;
     }
   }
   if (raw.fx && typeof raw.fx === 'object') s.fx = raw.fx;
