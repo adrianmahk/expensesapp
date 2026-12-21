@@ -1521,18 +1521,10 @@ export default function App() {
     const year = parseInt(today.slice(0, 4), 10);
     const todayDay = parseInt(today.slice(8, 10), 10);
     const daysInMonth = new Date(year, month, 0).getDate();
-    const lang = state.settings.language;
-    const monthLabel = lang === 'en'
-      ? new Date(year, month - 1, 1).toLocaleDateString('en', { month: 'short' })
-      : `${month}月`;
     const fill = selected ? 'var(--on-accent)' : 'var(--accent)';
     const dimCls = selected ? 'opacity-80' : 'text-[var(--dim)]';
     return (
       <div className="overflow-hidden">
-        <div className={`flex items-baseline justify-between text-[10px] leading-tight mb-1 ${dimCls}`}>
-          <span className="font-semibold">{monthLabel}</span>
-          <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
-        </div>
         <div className={`flex items-end h-11 gap-[1.5px] overflow-hidden border-b ${selected ? 'border-[var(--on-accent)]/40' : 'border-[var(--border)]'}`}
           aria-hidden="true">
           {Array.from({ length: daysInMonth }, (_, i) => {
@@ -1590,7 +1582,7 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`snap-start shrink-0 w-[150px] h-[268px] flex flex-col overflow-hidden border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`snap-start shrink-0 w-[150px] min-h-[208px] flex flex-col overflow-hidden border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, opts?.inPicker ? () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
@@ -1621,7 +1613,7 @@ export default function App() {
           )}
         </div>
         <div className="mt-2.5">{totalsLines(st, dimCls)}</div>
-        <div className="mt-auto pt-2.5 overflow-hidden">{miniChart(st, selected)}</div>
+        <div className="mt-3 overflow-hidden">{miniChart(st, selected)}</div>
       </div>
     );
   };
@@ -1639,7 +1631,7 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`relative shrink-0 min-h-[168px] flex items-start gap-2.5 border rounded-2xl px-3 pt-3 pb-3 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`relative shrink-0 min-h-[156px] flex items-start gap-2.5 border rounded-2xl px-3 pt-3 pb-3 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
@@ -1847,7 +1839,7 @@ export default function App() {
                   {favs.map(acc => accountCard(acc, stats))}
                   {!ui.addAccountOpen && (
                     <button type="button"
-                      className="snap-start shrink-0 w-[150px] h-[268px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                      className="snap-start shrink-0 w-[150px] min-h-[208px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
                       onClick={() => { ui.addAccountOpen = true; bump(); }}>
                       {t('addAccount')}
                     </button>
