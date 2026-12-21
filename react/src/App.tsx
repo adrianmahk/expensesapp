@@ -2132,6 +2132,97 @@ export default function App() {
     bump();
   };
 
+  /* ---------- bulk delete / transfer (multi-select) ---------- */
+  interface EntrySnapshot { entry: Entry; ledgerId: string | null }
+  const snapshotEntries = (ids: string[]): EntrySnapshot[] => {
+    const snaps: EntrySnapshot[] = [];
+    for (const id of ids) {
+      const located = locateEntry(id);
+      if (located) snaps.push({ entry: { ...located.entry }, ledgerId: located.ledger ? located.ledger.id : null });
+    }
+    return snaps;
+  };
+  const removeEntriesByIds = (ids: string[]) => {
+    const idSet = new Set(ids);
+    const beforePersonal = state.entries.length;
+    state.entries = state.entries.filter(e => !idSet.has(e.id));
+    let personalTouched = state.entries.length !== beforePersonal;
+    const touchedLedgers = new Set<Ledger>();
+    for (const ledger of ledgers) {
+      const before = ledger.entries.length;
+      ledger.entries = ledger.entries.filter(e => !idSet.has(e.id));
+      if (ledger.entries.length !== before) touchedLedgers.add(ledger);
+    }
+    return { personalTouched, touchedLedgers };
+  };
+  const saveTouched = (personalTouched: boolean, touchedLedgers: Set<Ledger>) => {
+    touchedLedgers.forEach(ledger => saveLedger(ledger));
+    if (personalTouched) { persistLocal(); scheduleCloudSave(); }
+  };
+  const restoreSnapshots = (snaps: EntrySnapshot[]) => {
+    // Remove any current copies first (transfer undo), then put the
+    // originals back exactly where they were (delete undo).
+    const removed = removeEntriesByIds(snaps.map(snap => snap.entry.id));
+    let personalTouched = removed.personalTouched;
+    const touchedLedgers = removed.touchedLedgers;
+    for (const snap of snaps) {
+      const ledger = snap.ledgerId ? findLedger(snap.ledgerId) : null;
+      if (ledger) {
+        ledger.entries.push({ ...snap.entry });
+        touchedLedgers.add(ledger);
+      } else {
+        state.entries.push({ ...snap.entry });
+        personalTouched = true;
+      }
+    }
+    saveTouched(personalTouched, touchedLedgers);
+    bump();
+  };
+  const bulkDelete = (ids: string[]) => {
+    const snaps = snapshotEntries(ids);
+    if (!snaps.length) return;
+    const removed = removeEntriesByIds(snaps.map(snap => snap.entry.id));
+    saveTouched(removed.personalTouched, removed.touchedLedgers);
+    toast(t('deletedDone', { n: snaps.length }), 6000,
+      { label: t('undo'), onClick: () => restoreSnapshots(snaps) });
+    bump();
+  };
+  const bulkTransfer = (ids: string[], targetKey: string | null) => {
+    const target = targetKey ? findAccount(targetKey) : null;
+    const targetLedger = target && target.shared ? findLedger(target.ledgerId!) : null;
+    if (target && target.shared && !targetLedger) return;
+    const snaps = snapshotEntries(ids).filter(snap => {
+      const sourceKey = snap.ledgerId ? sharedKey(snap.ledgerId) : snap.entry.accountId;
+      return sourceKey !== targetKey;
+    });
+    if (!snaps.length) return;
+    const removed = removeEntriesByIds(snaps.map(snap => snap.entry.id));
+    let personalTouched = removed.personalTouched;
+    const touchedLedgers = removed.touchedLedgers;
+    const now = new Date().toISOString();
+    for (const snap of snaps) {
+      // Preserve date/description/amount/currency/settled/recorder.
+      const moved: Entry = { ...snap.entry, updatedAt: now };
+      if (targetLedger) {
+        targetLedger.entries.push({ ...moved, accountId: targetLedger.id, accountName: targetLedger.name });
+        touchedLedgers.add(targetLedger);
+      } else {
+        state.entries.push({
+          ...moved,
+          accountId: target ? target.id : null,
+          accountName: target ? target.name : null,
+        });
+        personalTouched = true;
+      }
+    }
+    saveTouched(personalTouched, touchedLedgers);
+    toast(t('transferredDone', {
+      n: snaps.length,
+      account: target ? target.name : t('uncategorized'),
+    }), 6000, { label: t('undo'), onClick: () => restoreSnapshots(snaps) });
+    bump();
+  };
+
   const entryRow = (e: Entry) => {
     const editingDesc = ui.editingEntryId === e.id;
     const editingTime = ui.editingTimeId === e.id;
@@ -2141,8 +2232,8 @@ export default function App() {
     const checked = ui.settleSelected.has(e.id);
     return (
       <div key={e.id} className={`flex items-center gap-2.5 bg-[var(--surface)] border rounded-2xl p-3 my-2 ${checked ? 'border-[var(--accent)]' : 'border-[var(--border)]'} ${settled ? 'opacity-60' : ''}`}>
-        {selecting && !settled && (
-          <button type="button" role="checkbox" aria-checked={checked} aria-label={t('settle')}
+        {selecting && (
+          <button type="button" role="checkbox" aria-checked={checked} aria-label={t('settleSelect')}
             className={`w-7 h-7 shrink-0 rounded-full border-2 grid place-items-center text-sm font-bold ${checked ? 'bg-[var(--accent)] border-[var(--accent)] text-[var(--on-accent)]' : 'border-[var(--border)] text-transparent'}`}
             onClick={() => {
               if (checked) ui.settleSelected.delete(e.id); else ui.settleSelected.add(e.id);
@@ -2292,14 +2383,19 @@ export default function App() {
     const filtered = applyFilters(scopeEntries);
     const totals = totalsByCurrency(filtered); // settled excluded
     const settledTotals = settledTotalsByCurrency(filtered);
-    const unsettledVisible = filtered.filter(e => !isSettled(e));
-    const selectedVisible = unsettledVisible.filter(e => ui.settleSelected.has(e.id));
+    const selectedVisible = filtered.filter(e => ui.settleSelected.has(e.id));
+    const unsettledSelected = selectedVisible.filter(e => !isSettled(e));
+    const selectedTotalsText = (() => {
+      const map = new Map<string, number>();
+      for (const e of selectedVisible) map.set(e.currency, (map.get(e.currency) || 0) + e.amount);
+      return [...map.entries()].map(([c, amt]) => formatMoney(amt, c)).join(' · ');
+    })();
     const exitSelectMode = () => { ui.settleSelectMode = false; ui.settleSelected.clear(); };
     const head = (
       <>
         <div className="flex items-center justify-between mt-2.5">
           <span className="text-[var(--dim)] text-sm">{t('summaryCount', { n: filtered.length })}</span>
-          {unsettledVisible.length > 0 && (
+          {filtered.length > 0 && (
             <button type="button" className={C.linkBtn} onClick={() => {
               if (ui.settleSelectMode) exitSelectMode(); else ui.settleSelectMode = true;
               bump();
@@ -2309,24 +2405,42 @@ export default function App() {
         {ui.settleSelectMode && (
           <div className="flex items-center gap-2 flex-wrap bg-[var(--surface)] border border-[var(--border)] rounded-2xl px-3.5 py-2.5 my-2">
             <button type="button" className={C.linkBtn} onClick={() => {
-              const allSelected = selectedVisible.length === unsettledVisible.length;
-              unsettledVisible.forEach(e => allSelected
+              const allSelected = selectedVisible.length === filtered.length;
+              filtered.forEach(e => allSelected
                 ? ui.settleSelected.delete(e.id) : ui.settleSelected.add(e.id));
               bump();
             }}>{t('settleSelectAll')}</button>
             <span className="text-sm text-[var(--dim)] tabular-nums">
               {t('settleSelected', { n: selectedVisible.length })}
-              {selectedVisible.length > 0 && ' · ' + totalsByCurrency(selectedVisible)
-                .map(([c, amt]) => formatMoney(amt, c)).join(' · ')}
+              {selectedVisible.length > 0 && ' · ' + selectedTotalsText}
             </span>
             <span className="flex-1" />
-            <button type="button" disabled={!selectedVisible.length}
-              className={`border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-4 py-1.5 text-sm font-semibold ${selectedVisible.length ? '' : 'opacity-40'}`}
+            <button type="button" disabled={!unsettledSelected.length}
+              className={`border border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] rounded-full px-4 py-1.5 text-sm font-semibold ${unsettledSelected.length ? '' : 'opacity-40'}`}
               onClick={() => {
-                const ids = selectedVisible.map(e => e.id);
+                const ids = unsettledSelected.map(e => e.id);
                 exitSelectMode();
                 setSettled(ids, true);
               }}>{t('settle')}</button>
+            <button type="button" disabled={!selectedVisible.length}
+              className={`border border-[var(--border)] bg-[var(--surface)] rounded-full px-4 py-1.5 text-sm font-semibold ${selectedVisible.length ? '' : 'opacity-40'}`}
+              onClick={() => {
+                ui.modal = { type: 'bulkTransfer', ids: selectedVisible.map(e => e.id) };
+                bump();
+              }}>{t('transfer')}</button>
+            <button type="button" disabled={!selectedVisible.length}
+              className={`border border-[var(--danger)] text-[var(--danger)] bg-[var(--surface)] rounded-full px-4 py-1.5 text-sm font-semibold ${selectedVisible.length ? '' : 'opacity-40'}`}
+              onClick={() => {
+                const ids = selectedVisible.map(e => e.id);
+                ui.modal = {
+                  type: 'confirm',
+                  title: t('confirmBulkDelete', { n: ids.length }),
+                  body: t('bulkDeleteBody', { total: selectedTotalsText }),
+                  confirmLabel: t('delete'),
+                  onConfirm: () => { exitSelectMode(); bulkDelete(ids); },
+                };
+                bump();
+              }}>{t('bulkDelete')}</button>
             <button type="button" className={C.linkBtn}
               onClick={() => { exitSelectMode(); bump(); }}>{t('cancel')}</button>
           </div>
@@ -3269,6 +3383,33 @@ export default function App() {
         </>);
     }
 
+    if (m.type === 'bulkTransfer') {
+      const ids: string[] = m.ids || [];
+      const doTransfer = (targetKey: string | null) => {
+        ui.modal = null;
+        ui.settleSelectMode = false;
+        ui.settleSelected.clear();
+        bulkTransfer(ids, targetKey);
+      };
+      return backdrop(
+        <>
+          <h2 className="text-lg font-bold mt-0 mb-2.5">{t('transferTitle')}</h2>
+          <p className="text-[var(--dim)] text-sm mt-0">{t('settleSelected', { n: ids.length })}</p>
+          {allAccounts().map(a => (
+            <button key={a.id} type="button" className={C.optionRow}
+              onClick={() => doTransfer(a.id)}>
+              <span>{a.shared ? '👥 ' : ''}{a.name}</span>
+            </button>
+          ))}
+          <button type="button" className={C.optionRow} onClick={() => doTransfer(null)}>
+            <span>{t('uncategorized')}</span>
+          </button>
+          {actions(
+            <button type="button" className={C.btn}
+              onClick={() => { ui.modal = null; bump(); }}>{t('cancel')}</button>,
+          )}
+        </>);
+    }
     if (m.type === 'split') {
       const located = locateEntry(m.entryId);
       if (!located) return null;
