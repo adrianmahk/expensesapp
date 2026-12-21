@@ -1351,8 +1351,26 @@ export default function App() {
 
   const longPressRef = useRef<any>(null);
   const reorderRef = useRef<any>(null);
+  const clearReorderStyles = (r: any) => {
+    const els = r.scrollEl
+      ? [...r.scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[]
+      : [r.el as HTMLElement];
+    els.forEach(c => {
+      c.style.transform = ''; c.style.transition = '';
+      c.style.position = ''; c.style.zIndex = '';
+      c.style.touchAction = ''; c.style.boxShadow = '';
+    });
+    if (r.scrollEl) r.scrollEl.style.scrollSnapType = '';
+  };
   const activateReorder = (r: any) => {
     r.active = true;
+    // Capture geometry before transforms so target/shift maths stays
+    // correct even when row heights differ (multi-currency totals).
+    if (r.scrollEl) {
+      const cards = [...r.scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[];
+      r.rects = cards.map(c => ({ top: c.offsetTop, left: c.offsetLeft,
+        height: c.offsetHeight, width: c.offsetWidth }));
+    }
     ui.suppressClickUntil = Date.now() + 600;
     if (navigator.vibrate) navigator.vibrate(15);
     try { r.el.setPointerCapture(r.pointerId); } catch { /* noop */ }
@@ -1431,18 +1449,24 @@ export default function App() {
           ? `translateY(${d}px) scale(1.03)` : `translateX(${d}px) scale(1.05)`;
         const cards = scrollEl
           ? [...scrollEl.querySelectorAll('[data-account-tile]')] as HTMLElement[] : [];
-        const step = cards.length > 1
-          ? Math.abs(v ? cards[1].offsetTop - cards[0].offsetTop
-            : cards[1].offsetLeft - cards[0].offsetLeft)
-          : (v ? r.el.offsetHeight : r.el.offsetWidth) + 10;
-        const to = Math.max(0, Math.min(r.ids.length - 1,
-          r.from + Math.round(d / step)));
+        const rects = (r.rects || []) as { top: number; left: number; height: number; width: number }[];
+        const mine = rects[r.from];
+        let to = r.from;
+        if (mine) {
+          const center = (v ? mine.top + mine.height / 2 : mine.left + mine.width / 2) + d;
+          to = rects.filter((rc, j) => j !== r.from &&
+            (v ? rc.top + rc.height / 2 : rc.left + rc.width / 2) < center).length;
+        }
         r.to = to;
+        const gap = rects.length > 1
+          ? Math.max(0, (v ? rects[1].top - (rects[0].top + rects[0].height)
+            : rects[1].left - (rects[0].left + rects[0].width))) : 8;
+        const shiftAmt = mine ? (v ? mine.height : mine.width) + gap : 0;
         cards.forEach((c, j) => {
           if (c === r.el) return;
           let shift = 0;
-          if (r.from < to && j > r.from && j <= to) shift = -step;
-          else if (r.from > to && j < r.from && j >= to) shift = step;
+          if (r.from < to && j > r.from && j <= to) shift = -shiftAmt;
+          else if (r.from > to && j < r.from && j >= to) shift = shiftAmt;
           c.style.transform = shift
             ? (v ? `translateY(${shift}px)` : `translateX(${shift}px)`) : '';
         });
@@ -1460,6 +1484,7 @@ export default function App() {
       if (r && r.id === acc.id) {
         reorderRef.current = null;
         if (r.active) {
+          clearReorderStyles(r);
           ui.suppressClickUntil = Date.now() + 600;
           const ids = [...r.ids];
           const [moved] = ids.splice(r.from, 1);
@@ -1474,8 +1499,9 @@ export default function App() {
       clearTimeout(longPressRef.current);
       const r = reorderRef.current;
       if (r && r.active) {
+        clearReorderStyles(r);
         reorderRef.current = null;
-        bump(); // re-render clears inline transforms
+        bump();
       }
     },
     onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
@@ -1538,6 +1564,21 @@ export default function App() {
     );
   };
 
+  /* 今日/本月/總額 one per line: label left, amount right. */
+  const totalsLines = (st: AccStats, dimCls: string, textCls = 'text-[13px]') => (
+    <div className="flex flex-col gap-1">
+      {([[t('today'), st.today], [t('thisMonth'), st.month],
+        [t('totalAll'), st.total]] as [string, [string, number][]][]).map(([label, totals]) => (
+        <div key={label} className={`flex items-baseline justify-between gap-2 ${textCls} leading-snug`}>
+          <span className={`shrink-0 ${dimCls}`}>{label}</span>
+          <span className="font-semibold tabular-nums text-right break-words min-w-0">
+            {formatTotals(totals)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+
   /* Vertical (portrait) account card: name, 今日/今個月/總數 stacked,
      vertical bar-chart preview at the bottom. */
   const accountCard = (acc: AccountView, stats: Map<string, AccStats>,
@@ -1545,11 +1586,6 @@ export default function App() {
     const st = stats.get(acc.id) || emptyStats();
     const selected = ui.selectedAccountId === acc.id;
     const fav = isFav(acc.id);
-    const rows: [string, [string, number][], number][] = [
-      [t('today'), st.today, st.todayMain],
-      [t('thisMonth'), st.month, st.monthMain],
-      [t('totalAll'), st.total, st.totalMain],
-    ];
     const stop = {
       onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
       onClick: (e: React.MouseEvent) => e.stopPropagation(),
@@ -1588,16 +1624,7 @@ export default function App() {
             <span aria-hidden="true" className={`text-sm shrink-0 ${selected ? 'opacity-80' : 'text-[var(--accent)]'}`}>★</span>
           )}
         </div>
-        <div className="mt-2.5 flex flex-col gap-2">
-          {rows.map(([label, totals]) => (
-            <div key={label}>
-              <div className={`text-[11px] leading-tight ${dimCls}`}>{label}</div>
-              <div className="text-sm font-semibold tabular-nums leading-snug break-words">
-                {formatTotals(totals)}
-              </div>
-            </div>
-          ))}
-        </div>
+        <div className="mt-2.5">{totalsLines(st, dimCls)}</div>
         <div className="mt-auto pt-2.5 overflow-hidden">{miniChart(st, selected)}</div>
       </div>
     );
@@ -1616,7 +1643,7 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`flex items-center gap-2.5 border rounded-2xl px-3 py-2.5 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`shrink-0 min-h-[104px] flex items-center gap-2.5 border rounded-2xl px-3 py-3 text-left select-none cursor-pointer overflow-hidden ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
@@ -1632,12 +1659,10 @@ export default function App() {
           }}
           onClick={e => e.stopPropagation()}>⠿</button>
         <div className="flex-1 min-w-0">
-          <div className="text-base font-semibold truncate leading-snug">
+          <div className="text-base font-semibold truncate leading-snug mb-1">
             {acc.shared ? '👥 ' : ''}{acc.name}
           </div>
-          <div className={`text-xs tabular-nums leading-snug ${dimCls}`}>
-            {t('today')} {formatTotals(st.today)} · {t('thisMonth')} {formatTotals(st.month)} · {t('totalAll')} {formatTotals(st.total)}
-          </div>
+          {totalsLines(st, dimCls, 'text-xs')}
         </div>
         <div className="w-24 shrink-0">{miniChart(st, selected, true)}</div>
         <span className="flex items-center shrink-0 -mr-1.5">
