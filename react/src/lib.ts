@@ -149,6 +149,60 @@ export function stateHash(s: AppState): string {
   return String(h);
 }
 
+/**
+ * Canonical content for sync decisions. Ignores volatile/per-device fields
+ * (fx cache, onboarded, cloudProvider) and ordering noise (accounts/entries
+ * order, accountPrefs key order, fav undefined vs true). Two devices that
+ * merely opened the app produce the same canonical content.
+ */
+export function canonicalContent(s: AppState): string {
+  const prefs: Record<string, any> = {};
+  for (const k of Object.keys(s.settings.accountPrefs || {}).sort()) {
+    const v = s.settings.accountPrefs[k] || {};
+    const norm = { fav: v.fav !== false, order: typeof v.order === 'number' ? v.order : null };
+    if (!(norm.fav && norm.order === null)) prefs[k] = norm; // default pref = no pref
+  }
+  return JSON.stringify({
+    accounts: [...s.accounts].sort((a, b) => a.id.localeCompare(b.id))
+      .map(a => [a.id, a.name, a.createdAt]),
+    entries: [...s.entries].sort((a, b) => a.id.localeCompare(b.id))
+      .map(e => [e.id, e.amount, e.currency, e.accountId, e.accountName,
+        e.description, e.date, e.createdAt, e.updatedAt, e.createdByUid, e.createdByName]),
+    settings: {
+      language: s.settings.language, mainCurrency: s.settings.mainCurrency,
+      enabledCurrencies: s.settings.enabledCurrencies,
+      accountPrefs: prefs, accountSort: s.settings.accountSort || 'custom',
+    },
+  });
+}
+export function contentHash(s: AppState): string {
+  const str = canonicalContent(s);
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < str.length; i++) {
+    h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193);
+    h2 = Math.imul(h2 + str.charCodeAt(i), 0x85ebca6b);
+  }
+  return (h1 >>> 0).toString(36) + '.' + (h2 >>> 0).toString(36) + '.' + str.length;
+}
+export type SyncDecision = 'equal' | 'cloud' | 'local' | 'conflict';
+/**
+ * Decide from content vs the last-synced baseline hash (null = no baseline
+ * recorded yet, e.g. first run of this version). Prompt ('conflict') only
+ * when both sides changed away from baseline in different ways — or, with
+ * no baseline, when contents genuinely differ.
+ */
+export function decideSync(local: AppState, cloud: AppState,
+  baselineHash: string | null): SyncDecision {
+  const lh = contentHash(local), ch = contentHash(cloud);
+  if (lh === ch) return 'equal';
+  if (!baselineHash) return 'conflict';
+  const localChanged = lh !== baselineHash;
+  const cloudChanged = ch !== baselineHash;
+  if (cloudChanged && !localChanged) return 'cloud';
+  if (localChanged && !cloudChanged) return 'local';
+  return 'conflict';
+}
+
 export function todayHK(): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Hong_Kong', year: 'numeric', month: '2-digit', day: '2-digit',

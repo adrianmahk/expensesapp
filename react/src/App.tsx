@@ -18,7 +18,7 @@ import {
   entryTimeText, formatMoney, generateInviteCode, localeOf, minorFactor,
   diffEntries, entryHashMap, mergeRemoteEntries, normalizeInviteCode,
   parseConfigText, parseImportFile, sanitizeEntry, sanitizeLedger,
-  sanitizeState, stateHash, todayHK, totalsByCurrency, uid,
+  contentHash, decideSync, sanitizeState, stateHash, todayHK, totalsByCurrency, uid,
 } from './lib';
 
 /* Muse-version design tokens as Tailwind classes (CSS vars in index.css). */
@@ -486,15 +486,17 @@ export default function App() {
       const diff = diffEntries(stateRef.current.entries, fb.syncedPersonal);
       await batchWriteEntries(personalEntriesCol(ui.cloudUser.uid), diff.upserts, diff.deletes);
       fb.syncedPersonal = entryHashMap(stateRef.current.entries);
+      const writtenAtMs = Date.now();
       await setDoc(cloudDocRef(ui.cloudUser.uid), {
         accounts: stateRef.current.accounts, entries: [],
         entriesMigrated: true, schemaVersion: 2,
         settings: stateRef.current.settings, deviceId,
-        updatedAtMs: Date.now(), updatedAt: serverTimestamp(),
+        updatedAtMs: writtenAtMs, updatedAt: serverTimestamp(),
       });
       metaRef.current.uid = ui.cloudUser.uid;
       metaRef.current.lastLocalHash = stateHash(stateRef.current);
-      metaRef.current.lastCloudUpdatedAtMs = Date.now();
+      metaRef.current.baselineHash = contentHash(stateRef.current);
+      metaRef.current.lastCloudUpdatedAtMs = writtenAtMs;
       saveMeta();
       ui.syncStatus = 'synced';
     } catch (err) {
@@ -516,6 +518,7 @@ export default function App() {
     persistLocal();
     metaRef.current.uid = ui.cloudUser ? ui.cloudUser.uid : metaRef.current.uid;
     metaRef.current.lastLocalHash = stateHash(stateRef.current);
+    metaRef.current.baselineHash = contentHash(stateRef.current);
     if (updatedAtMs) metaRef.current.lastCloudUpdatedAtMs = updatedAtMs;
     saveMeta();
     ui.syncStatus = 'synced';
@@ -568,9 +571,21 @@ export default function App() {
       const byId = new Map(stateRef.current.entries.map(e => [e.id, e]));
       legacy.forEach(e => { if (!byId.has(e.id)) byId.set(e.id, e); });
       cloudState.entries = [...byId.values()];
-      const localDiverged = metaRef.current.lastLocalHash &&
-        metaRef.current.lastLocalHash !== stateHash(stateRef.current);
-      if (localDiverged && localHasData()) {
+      const baseline = metaRef.current.uid === uidValue
+        ? (metaRef.current.baselineHash || null) : null;
+      const decision = decideSync(stateRef.current, cloudState, baseline);
+      if (decision === 'equal') {
+        // Same content (e.g. other device just opened the app): adopt
+        // silently, refresh baseline, no prompt and no write-back.
+        metaRef.current.uid = uidValue;
+        metaRef.current.baselineHash = contentHash(stateRef.current);
+        metaRef.current.lastLocalHash = stateHash(stateRef.current);
+        metaRef.current.lastCloudUpdatedAtMs = data.updatedAtMs;
+        saveMeta();
+        if (ui.syncStatus !== 'synced') { ui.syncStatus = 'synced'; bump(); }
+      } else if (decision === 'local') {
+        scheduleCloudSave();
+      } else if (decision === 'conflict' && localHasData()) {
         ui.conflict = { cloudState, updatedAtMs: data.updatedAtMs };
         bump();
       } else {
@@ -646,24 +661,41 @@ export default function App() {
     }
     const data: any = snap.exists() ? snap.data() : {};
     const cloudState = sanitizeState(data);
-    cloudState.entries = cloudEntries;
-    const sameDeviceKnown = metaRef.current.uid === uidValue &&
-      metaRef.current.lastCloudUpdatedAtMs === data.updatedAtMs;
-    const localDiverged = metaRef.current.lastLocalHash &&
-      metaRef.current.lastLocalHash !== stateHash(stateRef.current);
+    // Entries always auto-merge by id; the prompt decision is about the
+    // remaining content (accounts/settings) vs the last-synced baseline.
+    const mergedEntries = mergeRemoteEntries(
+      stateRef.current.entries, cloudEntries, fbRef.current.syncedPersonal);
+    cloudState.entries = mergedEntries;
+    const localForDecision: AppState = { ...stateRef.current, entries: mergedEntries };
+    const baseline = metaRef.current.uid === uidValue
+      ? (metaRef.current.baselineHash || null) : null;
+    const decision = decideSync(localForDecision, cloudState, baseline);
     fbRef.current.cloudReady = true;
     if (!stateRef.current.settings.onboarded || !localHasData()) {
       importCloudState(cloudState, data.updatedAtMs);
       toast(t('cloudImported'));
-    } else if (sameDeviceKnown && !localDiverged) {
-      // Same device, nothing pending: adopt cloud entries (may include
-      // records added on another device since last open).
-      stateRef.current.entries = mergeRemoteEntries(
-        stateRef.current.entries, cloudEntries, fbRef.current.syncedPersonal);
+    } else if (decision === 'equal') {
+      // Nothing actually changed on either side: adopt merged entries
+      // silently. No import prompt, no write-back unless entries pending.
+      stateRef.current.entries = mergedEntries;
+      stateRef.current.settings.onboarded = true;
+      stateRef.current.settings.cloudProvider = 'firebase';
       persistLocal();
+      metaRef.current.uid = uidValue;
+      metaRef.current.baselineHash = contentHash(stateRef.current);
+      metaRef.current.lastLocalHash = stateHash(stateRef.current);
+      metaRef.current.lastCloudUpdatedAtMs = data.updatedAtMs;
+      saveMeta();
       ui.syncStatus = 'synced'; bump();
+      if (diffEntries(mergedEntries, fbRef.current.syncedPersonal).upserts.length ||
+          diffEntries(mergedEntries, fbRef.current.syncedPersonal).deletes.length) {
+        scheduleCloudSave();
+      }
+    } else if (decision === 'local') {
+      stateRef.current.entries = mergedEntries;
+      persistLocal(); bump();
       scheduleCloudSave();
-    } else if (localDiverged || metaRef.current.uid !== uidValue) {
+    } else if (decision === 'conflict') {
       ui.conflict = { cloudState, updatedAtMs: data.updatedAtMs };
       ui.syncStatus = 'synced'; bump();
     } else {
