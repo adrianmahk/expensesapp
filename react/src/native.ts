@@ -55,6 +55,50 @@ async function checkForOtaUpdate(): Promise<void> {
   }
 }
 
+/** Manual update check (Settings 檢查更新): unlike the background check,
+ *  which stages with next() for the next launch, this applies NOW —
+ *  download then set(), which reloads the WebView into the new bundle.
+ *  Also applies an already-staged bundle if one is waiting.
+ *  onProgress gets 'checking' | 'downloading' | 'applying'.
+ *  Resolves 'up-to-date' / 'error'; on success the JS context is
+ *  destroyed by the reload, so it may never resolve. */
+export async function manualOtaUpdate(
+  onProgress?: (stage: string) => void,
+): Promise<'up-to-date' | 'error'> {
+  if (!isNative()) return 'error';
+  try {
+    onProgress?.('checking');
+    const { CapacitorUpdater } = await import('@capgo/capacitor-updater');
+    const current = await CapacitorUpdater.current().catch(() => null);
+    const currentVersion = current?.bundle?.version || APP_VERSION;
+    const res = await fetch(OTA_LATEST_URL, { cache: 'no-store' });
+    if (!res.ok) return 'error';
+    const latest = await res.json();
+    if (!latest?.version || !latest?.url || !latest?.checksum) return 'error';
+    if (compareVersions(String(latest.version), currentVersion) <= 0) {
+      // Maybe a newer bundle was already staged by the background check.
+      const pending = await CapacitorUpdater.getNextBundle().catch(() => null);
+      if (pending && compareVersions(pending.version, currentVersion) > 0) {
+        onProgress?.('applying');
+        await CapacitorUpdater.set({ id: pending.id });
+      }
+      return 'up-to-date';
+    }
+    onProgress?.('downloading');
+    const bundle = await CapacitorUpdater.download({
+      url: String(latest.url),
+      version: String(latest.version),
+      checksum: String(latest.checksum),
+    });
+    onProgress?.('applying');
+    await CapacitorUpdater.set({ id: bundle.id }); // reloads immediately
+    return 'up-to-date'; // unreachable in practice
+  } catch (err) {
+    console.warn('Manual OTA update failed', err);
+    return 'error';
+  }
+}
+
 /**
  * Call once after the app has rendered. Confirms the current bundle works
  * (prevents Capgo rollback), then checks for an OTA update now and each

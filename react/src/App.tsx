@@ -10,7 +10,7 @@ import {
   arrayUnion, arrayRemove, deleteField, enableIndexedDbPersistence, Firestore,
 } from 'firebase/firestore';
 import { FIREBASE_CONFIG } from './firebaseConfig';
-import { APP_VERSION, clearShortcutAuth, isNative, lastGoogleStage, nativeGoogleSignIn, nativeGoogleSignOut, recordGoogleStage, storeShortcutAuth } from './native';
+import { APP_VERSION, clearShortcutAuth, isNative, lastGoogleStage, manualOtaUpdate, nativeGoogleSignIn, nativeGoogleSignOut, recordGoogleStage, storeShortcutAuth } from './native';
 import {
   CURRENCIES, CURRENCY_CODES, I18N, LANGUAGES, AccountView, AppState, Entry,
   ImportPreview, Ledger, LS_CONFIG, LS_META, LS_PENDING_INVITE, LS_STATE,
@@ -50,7 +50,7 @@ interface Ui {
   conflict: any; loginIntent: boolean; suppressClickUntil: number;
   joinCode: string; invites: any[]; latestInvite: any;
   createSharedChecked: boolean; pendingInvite: string | null; pickerAddOpen: boolean; returnToPicker: boolean;
-  deltaText: string; toast: string;
+  deltaText: string; toast: string; updateStage: string;
 }
 
 export default function App() {
@@ -75,7 +75,7 @@ export default function App() {
     cloudUser: null, conflict: null, loginIntent: false, suppressClickUntil: 0,
     joinCode: '', invites: [], latestInvite: null, createSharedChecked: false,
     pendingInvite: localStorage.getItem(LS_PENDING_INVITE) || null, pickerAddOpen: false, returnToPicker: false,
-    deltaText: '', toast: '',
+    deltaText: '', toast: '', updateStage: '',
   });
   const fbRef = useRef<{ db: Firestore | null; ready: boolean; saveTimer: any; unsub: any; ledgerUnsub: any;
     entriesUnsub: any; ledgerEntriesUnsubs: Map<string, any>;
@@ -186,12 +186,16 @@ export default function App() {
   interface AccStats {
     today: [string, number][]; month: [string, number][]; total: [string, number][];
     todayMain: number; monthMain: number; totalMain: number; last: string;
+    /** This month's per-day spend converted to main currency, index 0 = day 1. */
+    dailyMain: number[];
+    /** Shared heatmap scale: max dailyMain across ALL accounts this month. */
+    heatMax: number;
   }
   const accountStats = (entriesAll: Entry[]): Map<string, AccStats> => {
     const today = todayHK(); const monthPrefix = today.slice(0, 7);
     const main = state.settings.mainCurrency;
     const map = new Map<string, AccStats>();
-    const blank = (): AccStats => ({ today: [], month: [], total: [], todayMain: 0, monthMain: 0, totalMain: 0, last: '' });
+    const blank = (): AccStats => ({ today: [], month: [], total: [], todayMain: 0, monthMain: 0, totalMain: 0, last: '', dailyMain: new Array(31).fill(0), heatMax: 0 });
     const buckets = new Map<string, { today: Entry[]; month: Entry[]; total: Entry[] }>();
     for (const e of entriesAll) {
       if (!e.accountId) continue;
@@ -203,12 +207,22 @@ export default function App() {
       const st = map.get(e.accountId) || blank();
       const inMain = convertAmount(e.amount, e.currency, main);
       st.totalMain += inMain;
-      if (e.date.startsWith(monthPrefix)) st.monthMain += inMain;
+      if (e.date.startsWith(monthPrefix)) {
+        st.monthMain += inMain;
+        const day = parseInt(e.date.slice(8, 10), 10);
+        if (day >= 1 && day <= 31) st.dailyMain[day - 1] += inMain;
+      }
       if (e.date === today) st.todayMain += inMain;
       const stamp = e.createdAt || e.date;
       if (stamp > st.last) st.last = stamp;
       map.set(e.accountId, st);
     }
+    // One shared scale for every account's heatmap, so colours compare
+    // across accounts: the biggest single-day total (main currency).
+    let heatMax = 0;
+    for (const st of map.values())
+      for (const v of st.dailyMain) if (v > heatMax) heatMax = v;
+    for (const st of map.values()) st.heatMax = heatMax;
     for (const [id, b] of buckets) {
       const st = map.get(id)!;
       st.today = totalsByCurrency(b.today);
@@ -217,7 +231,7 @@ export default function App() {
     }
     return map;
   };
-  const emptyStats = (): AccStats => ({ today: [], month: [], total: [], todayMain: 0, monthMain: 0, totalMain: 0, last: '' });
+  const emptyStats = (): AccStats => ({ today: [], month: [], total: [], todayMain: 0, monthMain: 0, totalMain: 0, last: '', dailyMain: new Array(31).fill(0), heatMax: 0 });
   const formatTotals = (totals: [string, number][]): string => {
     if (!totals.length) return formatMoney(0, state.settings.mainCurrency);
     const main = state.settings.mainCurrency;
@@ -1449,7 +1463,6 @@ export default function App() {
     const st = stats.get(acc.id) || emptyStats();
     const selected = ui.selectedAccountId === acc.id;
     const fav = isFav(acc.id);
-    const denom = Math.max(st.totalMain, st.monthMain, st.todayMain, 0);
     const rows: [string, [string, number][], number][] = [
       [t('today'), st.today, st.todayMain],
       [t('thisMonth'), st.month, st.monthMain],
@@ -1463,7 +1476,7 @@ export default function App() {
     return (
       <div key={acc.id} role="button" tabIndex={0} data-account-tile={acc.id}
         aria-label={acc.name}
-        className={`snap-start shrink-0 w-[150px] h-[228px] flex flex-col border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer transition-colors ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
+        className={`snap-start shrink-0 w-[150px] h-[268px] flex flex-col overflow-hidden border rounded-2xl px-3.5 py-3 text-left select-none cursor-pointer transition-colors ${selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[var(--shadow)]' : 'border-[var(--border)] bg-[var(--surface)]'}`}
         {...tileHandlers(acc, opts?.inPicker ? () => {
           ui.selectedAccountId = acc.id;
           ui.modal = null;
@@ -1503,25 +1516,54 @@ export default function App() {
             </div>
           ))}
         </div>
-        <div className="mt-auto pt-2">
-          <div className="flex items-end gap-2.5 h-12 px-1">
-            {rows.map(([label, , mainAmt], i) => (
-              <div key={label} className="flex-1 flex flex-col items-center justify-end h-full gap-1">
-                <div className="w-full max-w-[26px] rounded-t-md"
-                  style={{
-                    height: denom > 0 && mainAmt > 0
-                      ? `${Math.max(8, Math.min(100, mainAmt / denom * 100))}%` : '4%',
-                    background: selected ? 'var(--on-accent)' : 'var(--accent)',
-                    opacity: denom > 0 && mainAmt > 0 ? (i === 0 ? 1 : i === 1 ? 0.65 : 0.4) : 0.18,
-                  }} />
-              </div>
-            ))}
-          </div>
-          <div className={`flex gap-2.5 px-1 mt-1 text-[10px] ${dimCls}`}>
-            {rows.map(([label]) => (
-              <span key={label} className="flex-1 text-center truncate">{label}</span>
-            ))}
-          </div>
+        <div className="mt-auto pt-2.5 overflow-hidden">
+          {(() => {
+            // Mini daily bar chart for this month: one vertical bar per
+            // day, height = that day's spend for this account, on ONE
+            // shared scale (st.heatMax = biggest account-day this month,
+            // main-currency converted) so bars compare across accounts.
+            const today = todayHK();
+            const month = parseInt(today.slice(5, 7), 10);
+            const year = parseInt(today.slice(0, 4), 10);
+            const todayDay = parseInt(today.slice(8, 10), 10);
+            const daysInMonth = new Date(year, month, 0).getDate();
+            const lang = state.settings.language;
+            const monthLabel = lang === 'en'
+              ? new Date(year, month - 1, 1).toLocaleDateString('en', { month: 'short' })
+              : `${month}月`;
+            const fill = selected ? 'var(--on-accent)' : 'var(--accent)';
+            return (
+              <>
+                <div className={`flex items-baseline justify-between text-[10px] leading-tight mb-1 ${dimCls}`}>
+                  <span className="font-semibold">{monthLabel}</span>
+                  <span>{lang === 'en' ? 'daily' : lang === 'ja' ? '日別' : '每日'}</span>
+                </div>
+                <div className="flex items-end gap-[1.5px] h-11 overflow-hidden border-b border-[var(--border)]"
+                  aria-hidden="true">
+                  {Array.from({ length: daysInMonth }, (_, i) => {
+                    const day = i + 1;
+                    const amt = st.dailyMain[i] || 0;
+                    const ratio = st.heatMax > 0 ? amt / st.heatMax : 0;
+                    const future = day > todayDay;
+                    return (
+                      <div key={day} className="flex-1 min-w-0 rounded-t-[2px]"
+                        title={`${month}/${day}: ${formatMoney(amt, state.settings.mainCurrency)}`}
+                        style={{
+                          height: future || amt <= 0 ? '3px'
+                            : `${Math.max(8, Math.min(100, ratio * 100))}%`,
+                          background: fill,
+                          opacity: future ? 0.12 : amt <= 0 ? 0.18
+                            : day === todayDay ? 1 : 0.72,
+                        }} />
+                    );
+                  })}
+                </div>
+                <div className={`flex justify-between text-[9px] leading-tight mt-1 ${dimCls}`}>
+                  <span>1</span><span>{todayDay}</span><span>{daysInMonth}</span>
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
     );
@@ -1684,7 +1726,7 @@ export default function App() {
                   {favs.map(acc => accountCard(acc, stats))}
                   {!ui.addAccountOpen && (
                     <button type="button"
-                      className="snap-start shrink-0 w-[150px] h-[228px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                      className="snap-start shrink-0 w-[150px] h-[268px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
                       onClick={() => { ui.addAccountOpen = true; bump(); }}>
                       {t('addAccount')}
                     </button>
@@ -2279,7 +2321,29 @@ export default function App() {
       <div className={C.card}>
         <h2 className="text-base font-semibold mt-0 mb-2.5">{state.settings.language === 'en' ? 'App update' : state.settings.language === 'ja' ? 'アプリ更新' : '應用程式更新'}</h2>
         <button type="button" className={`${C.btn} ${C.btnBlock}`}
+          disabled={!!ui.updateStage}
           onClick={async () => {
+            const lang = state.settings.language;
+            if (isNative()) {
+              // Native: download + apply immediately (reloads into the
+              // new bundle). Background auto-check still stages for
+              // next launch so it never interrupts entry.
+              const label = (stage: string) => {
+                ui.updateStage = stage === 'downloading'
+                  ? (lang === 'en' ? 'Downloading update…' : lang === 'ja' ? 'ダウンロード中…' : '下載更新中…')
+                  : stage === 'applying'
+                  ? (lang === 'en' ? 'Applying update…' : lang === 'ja' ? '適用中…' : '套用更新中…')
+                  : (lang === 'en' ? 'Checking…' : lang === 'ja' ? '確認中…' : '檢查中…');
+                bump();
+              };
+              const result = await manualOtaUpdate(label);
+              ui.updateStage = '';
+              bump();
+              toast(result === 'up-to-date'
+                ? (lang === 'en' ? 'Already up to date' : lang === 'ja' ? '最新版です' : '已係最新版')
+                : (lang === 'en' ? 'Update check failed' : lang === 'ja' ? '更新確認に失敗しました' : '檢查更新失敗，稍後再試'), 4000);
+              return;
+            }
             try {
               const reg = await navigator.serviceWorker?.getRegistration();
               await reg?.update();
@@ -2288,7 +2352,7 @@ export default function App() {
             } catch { /* reload anyway */ }
             location.reload();
           }}>
-          {state.settings.language === 'en' ? 'Check for updates' : state.settings.language === 'ja' ? '更新を確認' : '檢查更新'}
+          {ui.updateStage || (state.settings.language === 'en' ? 'Check for updates' : state.settings.language === 'ja' ? '更新を確認' : '檢查更新')}
         </button>
         <p className="text-[var(--dim)] text-xs mt-2.5 mb-0 break-all">
           {APP_VERSION}{isNative() ? ' · native' : ' · web'}
@@ -2468,7 +2532,7 @@ export default function App() {
                 {list.map(acc => accountCard(acc, stats, { inPicker: true, pickerIds: list.map(a => a.id) }))}
                 {!ui.pickerAddOpen && (
                   <button type="button"
-                    className="snap-start shrink-0 w-[150px] h-[228px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
+                    className="snap-start shrink-0 w-[150px] h-[268px] border border-dashed border-[var(--border)] bg-[var(--surface)] rounded-2xl px-4 py-3 text-[var(--dim)] font-semibold text-left"
                     onClick={() => { ui.pickerAddOpen = true; bump(); }}>
                     {t('addAccount')}
                   </button>
